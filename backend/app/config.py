@@ -13,6 +13,11 @@ REPO_ROOT = BACKEND_DIR.parent
 DEFAULT_CONFIG = BACKEND_DIR / "config" / "models.yaml"
 
 
+def data_dir() -> Path:
+    """User data (personas, avatars, transcripts). Override with GREYMIRROR_DATA_DIR."""
+    return resolve_path(os.environ.get("GREYMIRROR_DATA_DIR", "data"))
+
+
 def resolve_path(p: str | Path) -> Path:
     path = Path(p).expanduser()
     return path if path.is_absolute() else (REPO_ROOT / path).resolve()

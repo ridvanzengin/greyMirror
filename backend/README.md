@@ -31,6 +31,37 @@ curl localhost:8000/api/health        # status of every engine
 The backend starts and stops `whisper-server` itself. If an engine fails to load (missing model,
 Ollama not running, out of memory) the app still starts and `/api/health` reports why.
 
+## Data
+
+User data lives in `data/` at the repo root (gitignored; override with `GREYMIRROR_DATA_DIR`):
+
+```
+data/
+  personas/<id>.json          one file per persona (seeded with backend/seed/personas on first run)
+  avatars/<id>/avatar.json    avatar metadata + its portrait and idle-loop video
+```
+
+To add an avatar, create a folder with `avatar.json`:
+
+```json
+{"id": "maya", "name": "Maya", "portrait": "portrait.png", "idle_video": "idle.mp4",
+ "source": "how it was made", "license": "license of the assets"}
+```
+
+## API
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/health` | engine status |
+| GET | `/api/voices` | TTS voices |
+| GET / POST | `/api/personas` | list / create |
+| GET / PUT / DELETE | `/api/personas/{id}` | read / replace / delete |
+| POST | `/api/personas/{id}/duplicate` | copy with a new id and "(copy)" name |
+| GET | `/api/avatars` | avatar library |
+| GET | `/api/avatars/{id}/portrait` · `/idle` | avatar media |
+
+Interactive docs: http://localhost:8000/docs
+
 ## Smoke test without the web app
 
 ```bash
@@ -57,6 +88,12 @@ app/
     llm_ollama.py      streaming chat via Ollama
     stt_whisper_cpp.py managed whisper-server child process
     tts_kokoro.py      Kokoro-82M in a worker thread
+  personas/
+    models.py          persona schema (Pydantic)
+    store.py           file-based store with atomic writes
+    prompt.py          persona -> LLM system prompt
+  avatars.py           avatar library (data/avatars)
+  api/library.py       persona + avatar routes
   text.py              streaming sentence splitter, markdown/emoji cleanup for speech
   smoke.py             end-to-end engine check
   main.py              FastAPI app

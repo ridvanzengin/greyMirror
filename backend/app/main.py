@@ -2,29 +2,50 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 
-from .config import load_config
+from .api.library import router as library_router
+from .avatars import AvatarLibrary
+from .config import BACKEND_DIR, data_dir, load_config
 from .engines.registry import build_engines
+from .personas.store import PersonaStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger(__name__)
+SEED_DIR = BACKEND_DIR / "seed"
+
+
+def seed_personas(target: Path) -> None:
+    """Copy the bundled example personas into an empty persona folder (first run only)."""
+    target.mkdir(parents=True, exist_ok=True)
+    if any(target.glob("*.json")):
+        return
+    for f in (SEED_DIR / "personas").glob("*.json"):
+        shutil.copy(f, target / f.name)
+        log.info("seeded persona %s", f.stem)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
-    engines = build_engines(cfg)
+    root = data_dir()
+    seed_personas(root / "personas")
     app.state.config = cfg
-    app.state.engines = engines
-    await engines.start()
+    app.state.personas = PersonaStore(root / "personas")
+    app.state.avatars = AvatarLibrary(root / "avatars")
+    app.state.engines = build_engines(cfg)
+    await app.state.engines.start()
     yield
-    await engines.stop()
+    await app.state.engines.stop()
 
 
 app = FastAPI(title="greyMirror", lifespan=lifespan)
+app.include_router(library_router)
 
 
 @app.get("/api/health")
