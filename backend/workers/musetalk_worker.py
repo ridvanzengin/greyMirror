@@ -41,9 +41,10 @@ import numpy as np
 import torch
 
 from _protocol import Channel  # same directory; workers run as scripts
+from _smoothing import smooth_boxes, smooth_masks
 
 log = logging.getLogger("musetalk_worker")
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: temporally smoothed face boxes and blend masks
 BATCH = 4  # the Core ML UNet is traced at batch 4
 
 
@@ -141,7 +142,8 @@ class Worker:
             data = torch.load(cache / "prepared.pt", weights_only=False)
             log.info("avatar %s loaded from cache (%d frames)", avatar_id, len(frames))
         else:
-            data = self._compute(frames)
+            segments = [(0, base_len, True)] + [(o, n, False) for o, n, _ in layout.values()]
+            data = self._compute(frames, segments)
             cache.mkdir(parents=True, exist_ok=True)
             torch.save(data, cache / "prepared.pt")
             meta_path.write_text(json.dumps({"stamp": stamp, "frames": len(frames), "fps": fps}))
@@ -177,8 +179,8 @@ class Worker:
             raise RuntimeError(f"no frames in {path}")
         return frames, fps
 
-    def _compute(self, frames):
-        """Face boxes, VAE latents and blend masks for every idle frame (slow, cached)."""
+    def _compute(self, frames, segments):
+        """Face boxes, VAE latents and blend masks for every bank frame (slow, cached)."""
         import face_alignment
 
         from musetalk.models.vae import VAE
@@ -204,6 +206,11 @@ class Worker:
             last = [int(lm[:, 0].min()), int(y1), int(lm[:, 0].max()), int(y2)]
             coords.append(last)
         del fa
+        raw = np.asarray(coords, dtype=float)
+        coords = smooth_boxes(coords, segments)
+        log.info("face boxes smoothed: mean frame-to-frame jump %.2f -> %.2f px",
+                 np.abs(np.diff(raw[: segments[0][1]], axis=0)).mean(),
+                 np.abs(np.diff(np.asarray(coords[: segments[0][1]], dtype=float), axis=0)).mean())
 
         vae = VAE(model_path="models/sd-vae")
         vae.vae = vae.vae.half().to(self.dev)
@@ -220,6 +227,7 @@ class Worker:
             masks.append(m)
             boxes.append(cb)
         del fp
+        masks = smooth_masks(masks, segments)
         if self.dev.type == "mps":
             torch.mps.empty_cache()
         log.info("prepared %d frames in %.1fs", len(frames), time.time() - t)
@@ -271,12 +279,21 @@ class Worker:
         out_q: queue.Queue = queue.Queue(maxsize=4)
         prof = {"unet_wait": 0.0, "decode": 0.0, "blend_jpeg": 0.0}
 
+        smoothing = float(req.get("latent_smoothing", self.args.latent_smoothing))
+        prev = [None]
+
         def finish():  # TAESD decode + blend + JPEG, overlapping with the next UNet batches
             while (item := out_q.get()) is not None:
                 i0, pred = item
                 if rid in self.cancelled:
                     continue
                 tt = time.perf_counter()
+                if smoothing > 0:  # each frame keeps a little of the previous one: less teeth flicker
+                    pred = pred.copy()
+                    for k in range(len(pred)):
+                        if prev[0] is not None:
+                            pred[k] = (1 - smoothing) * pred[k] + smoothing * prev[0]
+                        prev[0] = pred[k]
                 img = self.taesd.decode(torch.from_numpy(pred).to(self.dev, self.dtype)).sample
                 img = ((img / 2 + 0.5).clamp(0, 1) * 255).round().to(torch.uint8)
                 img = img.permute(0, 2, 3, 1).cpu().numpy()[..., ::-1]
@@ -374,6 +391,8 @@ def main():
     p.add_argument("--taesd", default="madebyollin/taesd")
     p.add_argument("--unet-compute-units", default="CPU_AND_NE", choices=["CPU_AND_NE", "CPU_AND_GPU", "ALL"])
     p.add_argument("--jpeg-quality", type=int, default=85)
+    p.add_argument("--latent-smoothing", type=float, default=0.0,
+                   help="0-0.6: blend each frame's latent with the previous one (less flicker, softer motion)")
     p.add_argument("--extra-margin", type=int, default=10)
     args = p.parse_args()
     args.unet_coreml = str(Path(args.unet_coreml).resolve())

@@ -10,16 +10,16 @@ interface Props {
 }
 
 const RESYNC_S = 0.12; // re-seek the idle video if it drifts more than ~3 frames off the clock
-const FADE_IN_MS = 150; // idle -> talking
-const FADE_OUT_MS = 300; // talking -> idle
+const FADE_IN_MS = 120; // idle -> talking
+const FADE_OUT_MS = 200; // talking -> idle
 
 /**
  * Draws the avatar on a canvas: the idle loop (a hidden <video> kept on the meeting clock) or,
  * while the character speaks, the talking frames due at this instant.
  *
- * Smoothing: consecutive talking frames are blended at display rate (frames arrive at ~20 fps),
- * and the switches between idle and talking are short crossfades. The idle and talking loops
- * share the same head motion, so the crossfade reads as natural movement, not a cut.
+ * Talking frames are shown as they are (blending neighbouring frames double-exposed the mouth).
+ * The switches between idle and talking are short crossfades; the idle loop and the talking base
+ * share pose and blinks, so only the mouth changes.
  */
 export function AvatarPlayer({ avatar, epochMs, frames }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -57,12 +57,7 @@ export function AvatarPlayer({ avatar, epochMs, frames }: Props) {
       const pair = frames.pick(now);
       if (pair) {
         if (!talkingSince) talkingSince = now;
-        tctx.globalAlpha = 1;
         tctx.drawImage(pair.current, 0, 0, c.width, c.height);
-        if (pair.next && pair.t > 0) {
-          tctx.globalAlpha = pair.t;
-          tctx.drawImage(pair.next, 0, 0, c.width, c.height);
-        }
         const fadeIn = Math.min(1, (now - talkingSince) / FADE_IN_MS);
         if (fadeIn < 1) drawIdle();
         ctx.globalAlpha = fadeIn;

@@ -25,7 +25,8 @@ class MuseTalkAvatar(WorkerAvatar):
                 "--musetalk-dir", str(resolve_path(self.cfg.musetalk_dir)),
                 "--unet-coreml", str(resolve_path(self.cfg.unet_coreml)),
                 "--unet-compute-units", self.cfg.unet_compute_units,
-                "--jpeg-quality", str(self.cfg.jpeg_quality)]
+                "--jpeg-quality", str(self.cfg.jpeg_quality),
+                "--latent-smoothing", str(self.cfg.latent_smoothing)]
 
     def prepare_request(self, avatar_id: str, assets: AvatarAssets, cache_dir: Path) -> dict:
         # Lips are rendered over the talking loop (falls back to the idle loop).

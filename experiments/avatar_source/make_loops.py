@@ -4,6 +4,8 @@
   speaking  the same base motion plus talking gestures (emphasis nods, eyebrow raises, a glance
             aside, head tilts) on a fixed schedule (used when no gesture library exists).
   still     the neutral pose, blinks only: the talking base for speech-timed gestures
+  listen    idle loop on the still pose (same blinks) with a few small nods / a glance, so idle and
+            talking switch seamlessly
   gestures  a library of short clips (nods, eyebrow raises, tilts, glances) that start and end at
             the still pose, plus gestures.json; the backend splices them in at stressed words
 
@@ -209,6 +211,26 @@ def still_tracks():
     return {**{k: z.copy() for k in TRACKS}, "base_pitch": z, "base_yaw": z, "base_roll": z, "breath": z, "blink": blink}
 
 
+def listen_tracks():
+    """Idle/listening loop on the still pose: same blinks as the talking base, plus a few small
+    nods and one glance that return to the still pose. Idle and talking then share pose and eye
+    state at every moment, so switching between them only changes the mouth."""
+    tr = still_tracks()
+    tr = {k: np.array(v, dtype=float) for k, v in tr.items()}
+    lrng = np.random.default_rng(args.seed + 7)
+    t = lrng.uniform(1.0, 1.8)
+    while t < args.seconds - 1.0:
+        if lrng.random() < 0.75:
+            tr["pitch"] += lrng.uniform(1.0, 1.6) * bump(N, t, lrng.uniform(0.6, 0.9))
+        else:
+            side = lrng.choice([-1, 1])
+            b = bump(N, t, 1.2)
+            tr["gaze_x"] += side * 6 * b
+            tr["yaw"] += side * 0.8 * b
+        t += lrng.uniform(2.2, 3.5)
+    return tr
+
+
 def gesture_clip(width, amps, extra):
     """Frames from neutral to neutral: a raised-cosine bump per track, padded by one frame each side."""
     peak = width / 2 + 1 / args.fps
@@ -257,6 +279,8 @@ def render(style: str) -> str:
     t0 = time.time()
     if style == "still":
         path = render_tracks(still_tracks(), os.path.join(args.out_dir, "still.mp4"))
+    elif style == "listen":
+        path = render_tracks(listen_tracks(), os.path.join(args.out_dir, "listen.mp4"))
     elif style == "gestures":
         gdir = os.path.join(args.out_dir, "gestures")
         os.makedirs(gdir, exist_ok=True)
