@@ -114,7 +114,7 @@ class Worker:
             with tempfile.NamedTemporaryFile(suffix=".wav") as f:  # auto_gestures reads a file
                 import soundfile as sf
                 sf.write(f.name, wav, SR)
-                spec = auto_gestures(f.name, 1.0, seed=seed)
+                spec = auto_gestures(f.name, self.args.gesture_strength, seed=seed)
         gest = gesture_offsets(spec, len(motion))
 
         kw, info = av.kw, av.info
@@ -214,8 +214,9 @@ def main():
     p.add_argument("--renderer", default="realtime", choices=["realtime", "full", "auto"])
     p.add_argument("--emotion", default="", help="default emotion: angry, disgust, fear, happy, neutral, sad, "
                                                   "surprise, contempt; empty = Ampixa's default expression")
-    p.add_argument("--head-motion", type=float, default=1.0)
+    p.add_argument("--head-motion", type=float, default=0.5)
     p.add_argument("--gestures", default="auto", choices=["auto", "none"])
+    p.add_argument("--gesture-strength", type=float, default=0.4, help="scale of the automatic nods / tilts")
     p.add_argument("--jpeg-quality", type=int, default=85)
     args = p.parse_args()
     if args.gestures == "none":

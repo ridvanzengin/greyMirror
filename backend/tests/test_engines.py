@@ -105,7 +105,9 @@ def test_avatar_provider_selects_engine(tmp_path):
     cfg_file.write_text(yaml.safe_dump(base))
     engine = build_engines(load_config(cfg_file)).avatar
     assert isinstance(engine, AmpixaAvatar) and engine.cfg.fps == 20
-    assert "--emotion" in engine.worker_command() and "happy" in engine.worker_command()
+    cmd = engine.worker_command()
+    assert "--emotion" in cmd and "happy" in cmd
+    assert cmd[cmd.index("--head-motion") + 1] == "0.5" and cmd[cmd.index("--gesture-strength") + 1] == "0.4"
     assets = AvatarAssets(idle_video=Path("idle.mp4"), talk_video=Path("speaking.mp4"), portrait=Path("p.png"))
     assert engine.prepare_request("maya", assets, Path("cache")) == {
         "portrait": "p.png", "idle_video": "idle.mp4", "cache_dir": "cache"}

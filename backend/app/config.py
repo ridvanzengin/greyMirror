@@ -94,8 +94,9 @@ class AmpixaConfig(BaseModel):
     python: str = "vendor/ampixa/.venv/bin/python"
     renderer: Literal["realtime", "full", "auto"] = "realtime"
     emotion: str | None = None       # angry, disgust, fear, happy, neutral, sad, surprise, contempt
-    head_motion: float = Field(1.0, ge=0, le=2)
+    head_motion: float = Field(0.5, ge=0, le=2)
     gestures: bool = True            # nods / tilts from speech rhythm
+    gesture_strength: float = Field(0.4, ge=0, le=2)
     fps: float = 20
     jpeg_quality: int = Field(85, ge=30, le=100)
     lead_ms: int = Field(1000, ge=0)  # Ampixa computes a sentence's motion before its first frame
