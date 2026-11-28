@@ -1,0 +1,46 @@
+# Model and engine configuration. This is the only place model names and paths live.
+# Relative paths are resolved against the repository root.
+# Override the file location with GREYMIRROR_CONFIG=/path/to/models.yaml.
+
+conversation:
+  max_reply_sentences: 5   # hard cap on spoken sentences per reply
+
+llm:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: qwen3:4b-instruct-2507-q4_K_M
+  keep_alive: 30m
+  request_timeout_s: 120
+  options:
+    num_ctx: 4096
+    temperature: 0.8
+
+stt:
+  provider: whisper_cpp
+  # whisper-server is started and stopped by the backend.
+  server_binary: vendor/whisper.cpp/build/bin/whisper-server
+  model_path: vendor/whisper.cpp/models/ggml-small.en.bin
+  host: 127.0.0.1
+  port: 8178
+  language: en
+  threads: 6
+  startup_timeout_s: 30
+
+tts:
+  provider: kokoro
+  device: cpu          # measured faster than mps for Kokoro on M3 Pro
+  lang_code: a         # a = American English
+  repo_id: hexgrad/Kokoro-82M
+  default_voice: af_heart
+  sample_rate: 24000
+
+avatar:
+  provider: musetalk   # or "none" for voice-only
+  python: vendor/MuseTalk/.venv/bin/python
+  musetalk_dir: vendor/MuseTalk
+  unet_coreml: vendor/MuseTalk/models/musetalkV15/unet_b4.mlpackage
+  unet_compute_units: CPU_AND_NE   # Neural Engine; keeps the GPU for the LLM and TAESD
+  fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
+                                   # 20 keeps headroom (the idle loop still plays at its own 25 fps)
+  jpeg_quality: 85
+  lead_ms: 600                     # head start for rendering before each sentence plays
