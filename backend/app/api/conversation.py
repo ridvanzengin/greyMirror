@@ -127,8 +127,10 @@ class MeetingSession:
         return aid, self.engines.avatar.prepared(aid)
 
     def _attach(self, p: Participant, info: AvatarInfo) -> None:
+        _, blinks = self.avatars.gestures(info.avatar_id) if self.avatars else ([], set())
         self.tracks[p.id] = AvatarTrack(self.engines.avatar, info, fps=self.cfg.avatar.fps,
-                                        lead_ms=self.cfg.avatar.lead_ms, tail_ms=self.cfg.avatar.tail_ms)
+                                        lead_ms=self.cfg.avatar.lead_ms, tail_ms=self.cfg.avatar.tail_ms,
+                                        base_blinks=blinks)
 
     async def _prepare_in_background(self, p: Participant, avatar_id: str) -> None:
         try:
@@ -304,8 +306,9 @@ async def prepare_avatar(app, avatar_id: str) -> AvatarInfo:
     idle = lib.file(avatar_id, "idle")
     if idle is None:
         raise EngineError(f"avatar '{avatar_id}' has no idle video")
+    clips, _ = lib.gestures(avatar_id)
     assets = AvatarAssets(idle_video=idle, talk_video=lib.file(avatar_id, "talk"),
-                          portrait=lib.file(avatar_id, "portrait"))
+                          portrait=lib.file(avatar_id, "portrait"), gesture_clips=clips)
     engine = app.state.engines.avatar
     try:
         return await engine.prepare(avatar_id, assets, lib.root / avatar_id / f".{engine.name.split('.')[-1]}")

@@ -121,3 +121,23 @@ def test_api_avatars(client):
     assert client.get("/api/avatars/maya/portrait").content == b"png"
     assert client.get("/api/avatars/maya/other").status_code == 404
     assert client.get("/api/avatars/ghost/portrait").status_code == 404
+
+
+def test_avatar_gesture_library(tmp_path):
+    lib_root = tmp_path / "avatars"
+    av = lib_root / "maya"
+    (av / "gestures").mkdir(parents=True)
+    for f in ("portrait.png", "idle.mp4", "still.mp4", "gestures/nod.mp4"):
+        (av / f).write_bytes(b"x")
+    (av / "gestures.json").write_text(json.dumps({"fps": 25, "still_blinks": [33, 34], "clips": {
+        "nod": {"file": "gestures/nod.mp4", "frames": 17, "peak": 8},
+        "missing": {"file": "gestures/missing.mp4", "frames": 9, "peak": 4},
+        "escape": {"file": "../../outside.mp4", "frames": 9, "peak": 4}}}))
+    (av / "avatar.json").write_text(json.dumps({"id": "maya", "name": "Maya", "portrait": "portrait.png",
+                                                "idle_video": "idle.mp4", "talk_video": "still.mp4",
+                                                "gestures": "gestures.json"}))
+    (tmp_path / "outside.mp4").write_bytes(b"x")
+    clips, blinks = AvatarLibrary(lib_root).gestures("maya")
+    assert [c["name"] for c in clips] == ["nod"] and clips[0]["peak"] == 8  # missing/escaping files skipped
+    assert blinks == {33, 34}
+    assert AvatarLibrary(lib_root).gestures("ghost") == ([], set())

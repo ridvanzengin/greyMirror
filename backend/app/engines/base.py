@@ -91,6 +91,7 @@ class AvatarInfo:
     fps: float
     width: int
     height: int
+    gestures: dict[str, dict] = field(default_factory=dict)  # clip name -> {"frames", "peak"}
 
 
 @dataclass
@@ -99,6 +100,7 @@ class AvatarAssets:
     idle_video: Path
     talk_video: Path | None = None
     portrait: Path | None = None
+    gesture_clips: list[dict] = field(default_factory=list)  # [{"name", "path", "peak"}]
 
 
 @dataclass
@@ -121,6 +123,7 @@ class AvatarEngine(Engine):
         Must be called before render(). The returned info describes the idle loop the client plays."""
 
     @abc.abstractmethod
-    def render(self, avatar_id: str, audio: AudioClip, start_index: int,
-               fps: float) -> AsyncIterator[AvatarFrame]:
-        """Yield frames in order. Closing the iterator early cancels the rendering."""
+    def render(self, avatar_id: str, audio: AudioClip, start_index: int, fps: float,
+               gestures: list[tuple[int, str]] | None = None) -> AsyncIterator[AvatarFrame]:
+        """Yield frames in order. Closing the iterator early cancels the rendering.
+        `gestures`: optional [(start frame at the loop's fps, clip name)] to splice into the base."""

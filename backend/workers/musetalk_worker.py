@@ -7,13 +7,14 @@ Protocol (stdin -> requests, stdout -> responses). Every message is
     uint32 BE header length | JSON header | uint32 BE payload length | payload bytes
 
 requests
-  {"op": "prepare", "avatar_id", "video": path, "cache_dir": path}
-  {"op": "render", "id", "avatar_id", "start_index", "fps"}   payload: float32 mono PCM @ 16 kHz
+  {"op": "prepare", "avatar_id", "video": path, "cache_dir": path, "clips"?: [{"name", "path", "peak"}]}
+  {"op": "render", "id", "avatar_id", "start_index", "fps", "gestures"?: [[start_frame, clip_name], ...]}
+      payload: float32 mono PCM @ 16 kHz; gesture start frames are at the loop's fps (25)
   {"op": "cancel", "id"}
   {"op": "shutdown"}
 responses
   {"op": "ready"}                                             models loaded
-  {"op": "prepared", "avatar_id", "frames", "fps", "width", "height"}
+  {"op": "prepared", "avatar_id", "frames", "fps", "width", "height", "gestures": {name: {frames, peak}}}
   {"op": "frame", "id", "i", "idle_index"}                    payload: JPEG
   {"op": "done", "id", "frames", "cancelled", "seconds"}
   {"op": "error", "id"?, "avatar_id"?, "message"}
@@ -83,12 +84,16 @@ class UNetProcess:
 
 # ---------------------------------------------------------------- avatar data
 class PreparedAvatar:
-    def __init__(self, frames_jpg, coords, latents, masks, mask_boxes, fps, size):
+    """A bank of base frames: the talking loop first (`base_len` frames), then each gesture clip."""
+
+    def __init__(self, frames_jpg, coords, latents, masks, mask_boxes, fps, size, base_len, clips):
         self.frames_jpg, self.coords, self.latents = frames_jpg, coords, latents
         self.masks, self.mask_boxes, self.fps, self.size = masks, mask_boxes, fps, size
+        self.base_len = base_len
+        self.clips = clips  # name -> (offset in bank, frames, peak frame)
 
     def __len__(self):
-        return len(self.frames_jpg)
+        return self.base_len
 
 
 class Worker:
@@ -117,11 +122,20 @@ class Worker:
         log.info("models loaded in %.1fs on %s", time.time() - t, self.dev)
 
     # ------------------------------------------------------------ prepare
-    def prepare(self, avatar_id: str, video: str, cache_dir: str) -> PreparedAvatar:
+    def prepare(self, avatar_id: str, video: str, cache_dir: str, clips: list | None = None) -> PreparedAvatar:
+        """`clips`: optional gesture clips [{"name", "path", "peak"}] that start and end at the
+        talking loop's pose; they are prepared into the same bank and spliced in at render time."""
         cache = Path(cache_dir)
         stamp = {"version": CACHE_VERSION, "video_mtime": os.path.getmtime(video),
                  "video_size": os.path.getsize(video)}
         frames, fps = self._read_video(video)
+        base_len, layout = len(frames), {}
+        for c in clips or []:
+            clip_frames, _ = self._read_video(c["path"])
+            layout[c["name"]] = (len(frames), len(clip_frames), int(c["peak"]))
+            frames += clip_frames
+        if clips:
+            stamp["clips"] = [[c["name"], os.path.getmtime(c["path"]), os.path.getsize(c["path"])] for c in clips]
         meta_path = cache / "meta.json"
         if meta_path.exists() and json.loads(meta_path.read_text()).get("stamp") == stamp:
             data = torch.load(cache / "prepared.pt", weights_only=False)
@@ -134,7 +148,7 @@ class Worker:
         h, w = frames[0].shape[:2]
         jpgs = [cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes() for f in frames]
         av = PreparedAvatar(jpgs, data["coords"], data["latents"].float().numpy(),
-                            data["masks"], data["mask_boxes"], fps, (w, h))
+                            data["masks"], data["mask_boxes"], fps, (w, h), base_len, layout)
         self.avatars[avatar_id] = av
         self._warm_up(avatar_id)
         return av
@@ -233,7 +247,18 @@ class Worker:
                                                   fps=fps, audio_padding_length_left=2,
                                                   audio_padding_length_right=2)
         n = len(chunks)
-        idle = [(start + round(i * av.fps / fps)) % len(av) for i in range(n)]
+        # Base frame for each output frame: the talking loop on the meeting clock, except where a
+        # planned gesture clip (start frame at the loop's fps, name) replaces it.
+        idle = []
+        plan = [(int(s0), av.clips[name]) for s0, name in req.get("gestures") or [] if name in av.clips]
+        for i in range(n):
+            f = round(i * av.fps / fps)
+            j = (start + f) % av.base_len
+            for s0, (offset, length, _) in plan:
+                if s0 <= f < s0 + length:
+                    j = offset + f - s0
+                    break
+            idle.append(j)
         # All UNet inputs for the sentence, prepared up front as CPU arrays.
         audio_in = self.pe(chunks.to(self.dev, self.dtype)).float().cpu().numpy()
         batches = []
@@ -310,9 +335,11 @@ class Worker:
             header, payload = job
             try:
                 if header["op"] == "prepare":
-                    av = self.prepare(header["avatar_id"], header["video"], header["cache_dir"])
+                    av = self.prepare(header["avatar_id"], header["video"], header["cache_dir"],
+                                      header.get("clips"))
                     self.ch.send({"op": "prepared", "avatar_id": header["avatar_id"], "frames": len(av),
-                                  "fps": av.fps, "width": av.size[0], "height": av.size[1]})
+                                  "fps": av.fps, "width": av.size[0], "height": av.size[1],
+                                  "gestures": {k: {"frames": n, "peak": p} for k, (_, n, p) in av.clips.items()}})
                 elif header["op"] == "render":
                     self.render(header, payload)
             except Exception as e:  # report and keep serving

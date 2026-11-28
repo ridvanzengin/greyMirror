@@ -6,6 +6,7 @@ renders the lips over. Assets are produced offline with experiments/avatar_sourc
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from pathlib import Path
@@ -23,6 +24,8 @@ class Avatar(BaseModel):
     idle_video: str
     talk_video: str | None = Field(None, description="base loop the lips are rendered over while "
                                    "talking (same length as idle_video); defaults to idle_video")
+    gestures: str | None = Field(None, description="gesture library (gestures.json from make_loops.py): "
+                                 "clips that start and end at talk_video's pose, spliced in at stressed words")
     source: str = Field("", description="how the asset was produced, for licensing")
     license: str = ""
 
@@ -48,6 +51,27 @@ class AvatarLibrary:
 
     def get(self, avatar_id: str) -> Avatar | None:
         return next((a for a in self.list() if a.id == avatar_id), None)
+
+    def gestures(self, avatar_id: str) -> tuple[list[dict], set[int]]:
+        """Gesture clips [{"name", "path", "peak"}] and the talking loop's blink frames."""
+        a = self.get(avatar_id)
+        if a is None or not a.gestures:
+            return [], set()
+        folder = (self.root / avatar_id).resolve()
+        meta_path = (folder / a.gestures).resolve()
+        if folder not in meta_path.parents or not meta_path.exists():
+            return [], set()
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            log.warning("avatar %s: unreadable gestures file: %s", avatar_id, e)
+            return [], set()
+        clips = []
+        for name, c in meta.get("clips", {}).items():
+            path = (folder / c["file"]).resolve()
+            if folder in path.parents and path.exists():
+                clips.append({"name": name, "path": path, "peak": int(c["peak"])})
+        return clips, set(meta.get("still_blinks", []))
 
     def file(self, avatar_id: str, kind: str) -> Path | None:
         if not _ID_RE.match(avatar_id) or (a := self.get(avatar_id)) is None:
