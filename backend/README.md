@@ -60,7 +60,23 @@ To add an avatar, create a folder with `avatar.json`:
 | GET | `/api/avatars` | avatar library |
 | GET | `/api/avatars/{id}/portrait` · `/idle` | avatar media |
 
+| GET | `/api/transcripts` | saved meetings, newest first |
+| GET | `/api/transcripts/{meeting_id}` | one meeting's transcript |
+| WS | `/ws/meeting` | live conversation (protocol below) |
+
 Interactive docs: http://localhost:8000/docs
+
+### Meeting WebSocket
+
+The full protocol is documented at the top of `app/api/conversation.py`. In short: the client
+sends `start` (persona id), then `user_text` messages; the server streams `reply_text` deltas for
+captions and, per sentence, an `audio` JSON header followed by one binary frame of 16-bit mono
+PCM. Sending a new `user_text` (or `interrupt`) while the character is talking stops the reply;
+the character only remembers what it actually said.
+
+Transcripts are saved to `data/transcripts/<meeting_id>.jsonl` when the persona's
+`history.persist` is on. Each persona's `history.max_turns` limits how much of the conversation
+the LLM sees.
 
 ## Smoke test without the web app
 
@@ -93,7 +109,12 @@ app/
     store.py           file-based store with atomic writes
     prompt.py          persona -> LLM system prompt
   avatars.py           avatar library (data/avatars)
+  meeting/
+    meeting.py         Meeting, Participant (own LLM context), shared transcript
+    pipeline.py        one reply: LLM -> sentences -> TTS, pipelined and cancellable
+    transcripts.py     append-only transcript files
   api/library.py       persona + avatar routes
+  api/conversation.py  meeting WebSocket + transcript routes
   text.py              streaming sentence splitter, markdown/emoji cleanup for speech
   smoke.py             end-to-end engine check
   main.py              FastAPI app

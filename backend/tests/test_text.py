@@ -39,3 +39,24 @@ def test_clean_for_speech_strips_markdown_and_emoji():
     assert clean_for_speech("**Honestly**, it's *great* 😊 — see [docs](http://x).") == \
         "Honestly, it's great — see docs."
     assert clean_for_speech("- first\n- second") == "first second"
+
+
+def test_long_sentence_is_cut_at_clause_break():
+    text = ("You're Ridvan, and you're building an app that lets people have AI-powered video calls, "
+            "like having a smart chat buddy in a call. Got it?")
+    parts = stream(text)
+    assert parts[0] == "You're Ridvan, and you're building an app that lets people have AI-powered video calls,"
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+
+
+def test_em_dash_is_a_clause_break_but_hyphens_in_words_are_not():
+    parts = stream("That's such a cool idea—video calls with an AI that feels real-time and natural to everyone involved in them.")
+    assert parts[0] == "That's such a cool idea—"
+
+
+def test_first_piece_is_cut_earlier_than_later_ones():
+    text = ("Honestly, the best onboarding I have seen was tiny, it asked one question and then got out "
+            "of the way, and people loved it, because it respected their time and felt personal.")
+    parts = stream(text)
+    assert parts[0] == "Honestly, the best onboarding I have seen was tiny,"
+    assert all(len(p) <= 100 for p in parts[1:])

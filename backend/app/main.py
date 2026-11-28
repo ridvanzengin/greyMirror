@@ -9,10 +9,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 
+from .api.conversation import router as conversation_router
 from .api.library import router as library_router
 from .avatars import AvatarLibrary
 from .config import BACKEND_DIR, data_dir, load_config
 from .engines.registry import build_engines
+from .meeting.transcripts import TranscriptStore
 from .personas.store import PersonaStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI):
     app.state.config = cfg
     app.state.personas = PersonaStore(root / "personas")
     app.state.avatars = AvatarLibrary(root / "avatars")
+    app.state.transcripts = TranscriptStore(root / "transcripts")
     app.state.engines = build_engines(cfg)
     await app.state.engines.start()
     yield
@@ -46,6 +49,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="greyMirror", lifespan=lifespan)
 app.include_router(library_router)
+app.include_router(conversation_router)
 
 
 @app.get("/api/health")
