@@ -19,8 +19,10 @@ def data_dir() -> Path:
 
 
 def resolve_path(p: str | Path) -> Path:
+    """Absolute path; relative paths are taken from the repo root. Symlinks are NOT followed:
+    a venv's bin/python is a symlink, and resolving it would escape the venv."""
     path = Path(p).expanduser()
-    return path if path.is_absolute() else (REPO_ROOT / path).resolve()
+    return Path(os.path.normpath(path if path.is_absolute() else REPO_ROOT / path))
 
 
 class OllamaConfig(BaseModel):
@@ -56,11 +58,29 @@ class NoAvatarConfig(BaseModel):
     provider: Literal["none"] = "none"
 
 
+class MuseTalkConfig(BaseModel):
+    provider: Literal["musetalk"] = "musetalk"
+    python: str                      # MuseTalk's own environment (pins old diffusers/transformers)
+    musetalk_dir: str
+    unet_coreml: str                 # produced by experiments/avatar_musetalk/coreml_unet.py
+    unet_compute_units: Literal["CPU_AND_NE", "CPU_AND_GPU", "ALL"] = "CPU_AND_NE"
+    fps: float = 25
+    jpeg_quality: int = Field(85, ge=30, le=100)
+    lead_ms: int = Field(500, ge=0, description="Head start given to rendering before a sentence plays")
+    startup_timeout_s: float = 120
+
+
+class ConversationConfig(BaseModel):
+    # Small models ignore "keep it short"; stop the reply after this many spoken pieces.
+    max_reply_sentences: int = Field(5, ge=1, le=50)
+
+
 class AppConfig(BaseModel):
+    conversation: ConversationConfig = ConversationConfig()
     llm: OllamaConfig
     stt: WhisperCppConfig
     tts: KokoroConfig
-    avatar: NoAvatarConfig = NoAvatarConfig()
+    avatar: NoAvatarConfig | MuseTalkConfig = Field(default_factory=NoAvatarConfig, discriminator="provider")
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:

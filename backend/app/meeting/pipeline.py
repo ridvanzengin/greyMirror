@@ -1,78 +1,144 @@
-"""One spoken reply: LLM stream -> sentences -> TTS, pipelined.
+"""One spoken reply: LLM stream -> sentences -> TTS -> scheduled audio (+ avatar video).
 
-The LLM keeps generating while earlier sentences are being synthesised, so the first audio is
-ready after one sentence instead of after the whole reply. Cancelling the task running
-`Reply.run()` stops both the LLM stream and TTS (barge-in); the Reply object still tells the
-caller what was said up to that point.
+Three stages run concurrently: the LLM keeps generating while earlier sentences are being
+synthesised, and synthesised sentences are scheduled back to back on the meeting timeline while
+their talking-head frames are rendered. Cancelling the task running `Reply.run()` stops every
+stage (barge-in); the Reply object still tells the caller what was said up to that point.
+
+Timing model: every sentence gets a wall-clock `start_at` (ms). The avatar is rendered over the
+idle-loop frame the client will be showing at that moment, so idle video and talking frames line
+up without a visible jump.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from ..engines.base import AudioClip, ChatMessage, LLMEngine, TTSEngine
+from ..engines.base import (AudioClip, AvatarEngine, AvatarFrame, AvatarInfo, ChatMessage, EngineError,
+                            LLMEngine, TTSEngine)
 from ..text import SentenceSplitter, clean_for_speech
 from .meeting import Participant
 
 log = logging.getLogger(__name__)
 
 
+def now_ms() -> float:
+    return time.time() * 1000
+
+
+@dataclass
+class Timeline:
+    """The meeting clock shared with the client: idle loops are played relative to `epoch_ms`."""
+    epoch_ms: float = field(default_factory=now_ms)
+    end_ms: float = 0.0  # when the last scheduled speech ends
+
+    def reset(self) -> None:
+        self.end_ms = 0.0
+
+
+@dataclass
+class AvatarTrack:
+    engine: AvatarEngine
+    info: AvatarInfo
+    fps: float
+    lead_ms: int
+
+    def idle_index(self, at_ms: float, epoch_ms: float) -> int:
+        return int((at_ms - epoch_ms) / 1000 * self.info.fps) % self.info.frames
+
+
 @dataclass
 class ReplyEvents:
     """Callbacks implemented by the transport (WebSocket)."""
-    text_delta: Callable[[str, str], Awaitable[None]]                 # turn_id, delta
-    sentence: Callable[[str, int, str, AudioClip], Awaitable[None]]  # turn_id, seq, text, audio
+    text_delta: Callable[[str, str], Awaitable[None]]                          # turn_id, delta
+    sentence: Callable[[str, int, str, AudioClip, float], Awaitable[None]]    # turn_id, seq, text, audio, start_at
+    frame: Callable[[str, int, AvatarFrame, float], Awaitable[None]] | None = None  # turn_id, seq, frame, at
 
 
 class Reply:
-    def __init__(self, participant: Participant, llm: LLMEngine, tts: TTSEngine, events: ReplyEvents):
+    def __init__(self, participant: Participant, llm: LLMEngine, tts: TTSEngine, events: ReplyEvents,
+                 timeline: Timeline | None = None, avatar: AvatarTrack | None = None,
+                 max_sentences: int = 5):
         self.participant, self.llm, self.tts, self.events = participant, llm, tts, events
+        self.timeline = timeline or Timeline()
+        self.avatar = avatar
+        self.max_sentences = max_sentences
         self.turn_id = uuid.uuid4().hex[:12]
         self.spoken: list[str] = []
         self.interrupted = False
+        self.truncated = False
         self.timings: dict[str, float] = {}
 
     @property
     def text(self) -> str:
-        """What the character actually said out loud (sentences sent as audio)."""
+        """What the character said (sentences that were sent to the client as audio)."""
         return " ".join(self.spoken)
 
     async def run(self) -> None:
         messages = self.participant.llm_messages()
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        sentences: asyncio.Queue[str | None] = asyncio.Queue()
+        speech: asyncio.Queue[tuple[str, AudioClip] | None] = asyncio.Queue(maxsize=2)
         t0 = time.perf_counter()
 
-        async def produce():
-            splitter = SentenceSplitter()
-            try:
-                async for frag in self.llm.stream_chat(messages):
-                    self.timings.setdefault("first_token", time.perf_counter() - t0)
-                    await self.events.text_delta(self.turn_id, frag)
-                    for s in splitter.feed(frag):
-                        await queue.put(s)
-                if rest := splitter.flush():
-                    await queue.put(rest)
-            finally:
-                await queue.put(None)
+        def mark(name: str) -> None:
+            self.timings.setdefault(name, time.perf_counter() - t0)
 
-        async def consume():
-            while (sentence := await queue.get()) is not None:
-                speech = clean_for_speech(sentence)
-                if not speech:
-                    continue
-                clip = await self.tts.synthesize(speech, self.participant.persona.voice_id)
-                self.timings.setdefault("first_audio", time.perf_counter() - t0)
-                await self.events.sentence(self.turn_id, len(self.spoken), speech, clip)
-                self.spoken.append(speech)
+        async def produce():
+            splitter, queued = SentenceSplitter(), 0
+            try:
+                # aclosing: leaving early must close the stream now (stops Ollama generating),
+                # not whenever the generator happens to be garbage-collected.
+                async with contextlib.aclosing(self.llm.stream_chat(messages)) as stream:
+                    async for frag in stream:
+                        mark("first_token")
+                        await self.events.text_delta(self.turn_id, frag)
+                        for s in splitter.feed(frag):
+                            await sentences.put(s)
+                            queued += 1
+                            if queued >= self.max_sentences:
+                                self.truncated = True
+                                return
+                if rest := splitter.flush():
+                    await sentences.put(rest)
+            finally:
+                await sentences.put(None)
+
+        async def synthesize():
+            try:
+                while (sentence := await sentences.get()) is not None:
+                    text = clean_for_speech(sentence)
+                    if text:
+                        clip = await self.tts.synthesize(text, self.participant.persona.voice_id)
+                        mark("first_tts")
+                        await speech.put((text, clip))
+            finally:
+                await speech.put(None)
+
+        async def present(tg: asyncio.TaskGroup):
+            while (item := await speech.get()) is not None:
+                text, clip = item
+                seq = len(self.spoken)
+                lead = self.avatar.lead_ms if self.avatar else 0
+                start_at = max(self.timeline.end_ms, now_ms() + lead)
+                self.timeline.end_ms = start_at + clip.duration_s * 1000
+                await self.events.sentence(self.turn_id, seq, text, clip, start_at)
+                mark("first_audio")
+                self.spoken.append(text)
+                if self.avatar and self.events.frame:
+                    # Rendering runs as its own task so the next sentence can be scheduled
+                    # (and queued at the renderer) while this one is still streaming frames.
+                    tg.create_task(self._stream_frames(seq, clip, start_at, mark))
 
         try:
             async with asyncio.TaskGroup() as tg:
                 tg.create_task(produce())
-                tg.create_task(consume())
+                tg.create_task(synthesize())
+                tg.create_task(present(tg))
         except asyncio.CancelledError:
             self.interrupted = True
             raise
@@ -82,7 +148,28 @@ class Reply:
             if self.spoken:
                 self.participant.history.append(
                     ChatMessage("assistant", self.text + (" —" if self.interrupted else "")))
-            log.info("reply %s persona=%s first_token=%.2fs first_audio=%.2fs total=%.2fs sentences=%d%s",
-                     self.turn_id, self.participant.id, self.timings.get("first_token", -1),
-                     self.timings.get("first_audio", -1), self.timings["total"], len(self.spoken),
-                     " INTERRUPTED" if self.interrupted else "")
+            log.info("reply %s persona=%s first_token=%.2fs first_tts=%.2fs first_audio=%.2fs "
+                     "first_frame=%.2fs total=%.2fs sentences=%d%s",
+                     self.turn_id, self.participant.id, *(self.timings.get(k, -1) for k in
+                     ("first_token", "first_tts", "first_audio", "first_frame", "total")),
+                     len(self.spoken),
+                     " INTERRUPTED" if self.interrupted else " TRUNCATED" if self.truncated else "")
+
+    async def _stream_frames(self, seq: int, clip: AudioClip, start_at: float, mark) -> None:
+        av = self.avatar
+        start_index = av.idle_index(start_at, self.timeline.epoch_ms)
+        late = 0
+        try:
+            async with contextlib.aclosing(
+                    av.engine.render(av.info.avatar_id, clip, start_index, av.fps)) as frames:
+                async for f in frames:
+                    at = start_at + f.index * 1000 / av.fps
+                    if f.index == 0:
+                        mark("first_frame")
+                    late += at < now_ms()
+                    await self.events.frame(self.turn_id, seq, f, at)
+        except EngineError as e:
+            # A broken avatar must not silence the character: the audio carries on without video.
+            log.warning("avatar rendering failed for turn %s sentence %d: %s", self.turn_id, seq, e)
+        if late:
+            log.info("turn %s sentence %d: %d frames arrived after their play time", self.turn_id, seq, late)

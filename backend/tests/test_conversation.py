@@ -8,9 +8,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.conversation import router
-from app.engines.base import AudioClip, ChatMessage, LLMEngine, TTSEngine, Voice
+from app.avatars import AvatarLibrary
+from app.config import load_config
+from app.engines.base import (AudioClip, AvatarEngine, AvatarFrame, AvatarInfo, ChatMessage, EngineError,
+                              LLMEngine, TTSEngine, Voice)
 from app.meeting.meeting import Participant
-from app.meeting.pipeline import Reply, ReplyEvents
+from app.meeting.pipeline import AvatarTrack, Reply, ReplyEvents, Timeline, now_ms
 from app.meeting.transcripts import TranscriptStore
 from app.personas.models import HistorySettings, Persona, PersonaFields
 from app.personas.store import PersonaStore
@@ -19,14 +22,18 @@ from app.personas.store import PersonaStore
 class FakeLLM(LLMEngine):
     def __init__(self, fragments, delay=0.0):
         self.fragments, self.delay, self.calls = fragments, delay, []
+        self.closed = False
 
     async def status(self): ...
 
     async def stream_chat(self, messages):
         self.calls.append(messages)
-        for f in self.fragments:
-            await asyncio.sleep(self.delay)
-            yield f
+        try:
+            for f in self.fragments:
+                await asyncio.sleep(self.delay)
+                yield f
+        finally:
+            self.closed = True
 
 
 class FakeTTS(TTSEngine):
@@ -41,7 +48,31 @@ class FakeTTS(TTSEngine):
     async def synthesize(self, text, voice=None):
         self.said.append((text, voice))
         await asyncio.sleep(0)
-        return AudioClip(np.full(240, 0.5, np.float32), 24000)
+        return AudioClip(np.full(2400, 0.5, np.float32), 24000)  # 100 ms
+
+
+class FakeAvatar(AvatarEngine):
+    name = "avatar.fake"
+
+    def __init__(self, fail=False):
+        self.fail, self.renders = fail, []
+        self.info = AvatarInfo("maya", frames=250, fps=25, width=64, height=36)
+
+    async def status(self): ...
+
+    async def prepare(self, avatar_id, idle_video, cache_dir):
+        return self.info
+
+    def prepared(self, avatar_id):
+        return self.info
+
+    async def render(self, avatar_id, audio, start_index, fps):
+        self.renders.append(start_index)
+        if self.fail:
+            raise EngineError("renderer crashed")
+        for i in range(int(audio.duration_s * fps)):
+            await asyncio.sleep(0)
+            yield AvatarFrame(i, (start_index + i) % 250, b"jpeg%d" % i)
 
 
 REPLY = ["Hi there, nice to ", "meet you! ", "I design **apps** 😊 for a living. ", "What about you?"]
@@ -57,9 +88,12 @@ def collector():
     async def delta(turn_id, d):
         events.append(("delta", d))
 
-    async def sentence(turn_id, seq, text, clip):
-        events.append(("sentence", seq, text))
-    return events, ReplyEvents(delta, sentence)
+    async def sentence(turn_id, seq, text, clip, start_at):
+        events.append(("sentence", seq, text, start_at, clip.duration_s))
+
+    async def frame(turn_id, seq, f, at):
+        events.append(("frame", seq, f.index, at))
+    return events, ReplyEvents(delta, sentence, frame)
 
 
 async def test_reply_speaks_sentences_in_order_and_updates_history():
@@ -112,7 +146,8 @@ def app(tmp_path):
     app.state.persona_id = persona.id
     app.state.personas = store
     app.state.transcripts = TranscriptStore(tmp_path / "transcripts")
-    app.state.engines = SimpleNamespace(llm=FakeLLM(REPLY), tts=FakeTTS())
+    app.state.engines = SimpleNamespace(llm=FakeLLM(REPLY), tts=FakeTTS(), avatar=None,
+                                        ready=lambda e: e is not None)
     return app
 
 
@@ -146,7 +181,7 @@ def test_ws_full_turn(app):
         assert [a["seq"] for a in audio] == [0, 1, 2]
         for i, m in enumerate(msgs):  # every audio header is followed by its PCM frame
             if m["type"] == "audio":
-                assert msgs[i + 1]["type"] == "binary" and len(msgs[i + 1]["bytes"]) == m["bytes"] == 480
+                assert msgs[i + 1]["type"] == "binary" and len(msgs[i + 1]["bytes"]) == m["bytes"] == 4800
         final = [m for m in msgs if m["type"] == "transcript"][-1]["entry"]
         assert final["speaker_name"] == "Maya" and final["text"].endswith("What about you?")
         assert msgs[-1]["interrupted"] is False
@@ -195,3 +230,78 @@ def test_transcript_routes(app):
         assert summary[0]["meeting_id"] == mid and summary[0]["entries"] == 2
         assert len(client.get(f"/api/transcripts/{mid}").json()) == 2
         assert client.get("/api/transcripts/../../etc").status_code == 404
+
+
+async def test_reply_is_capped_at_max_sentences():
+    p = participant()
+    p.history.append(ChatMessage("user", "Talk a lot"))
+    llm = FakeLLM(["This is sentence number one. This is sentence number two. ",
+                   *[f"This is sentence number {i}. " for i in range(3, 10)]])
+    events, cb = collector()
+    reply = Reply(p, llm, FakeTTS(), cb, max_sentences=3)
+    await reply.run()
+    assert len(reply.spoken) == 3 and reply.truncated and not reply.interrupted
+    assert llm.closed  # the LLM stream was closed right away, not left generating
+
+
+# ---------------------------------------------------------------- avatar
+async def test_sentences_are_scheduled_back_to_back_with_frames():
+    p = participant()
+    p.history.append(ChatMessage("user", "Hello"))
+    events, cb = collector()
+    timeline = Timeline()
+    av = FakeAvatar()
+    track = AvatarTrack(av, av.info, fps=25, lead_ms=300)
+    before = now_ms()
+    await Reply(p, FakeLLM(REPLY), FakeTTS(), cb, timeline=timeline, avatar=track).run()
+
+    sents = [e for e in events if e[0] == "sentence"]
+    assert sents[0][3] >= before + 300                       # first sentence gets the render lead
+    for a, b in zip(sents, sents[1:]):                       # the rest follow without gaps
+        assert b[3] == pytest.approx(a[3] + a[4] * 1000)
+    assert timeline.end_ms == pytest.approx(sents[-1][3] + 100)
+    frames = [e for e in events if e[0] == "frame" and e[1] == 1]
+    assert [f[2] for f in frames] == [0, 1]                  # 100 ms at 25 fps
+    assert frames[1][3] == pytest.approx(sents[1][3] + 40)   # frame time = start_at + i / fps
+    # rendering starts on the idle frame that will be showing at start_at
+    assert av.renders[0] == track.idle_index(sents[0][3], timeline.epoch_ms)
+
+
+async def test_avatar_failure_keeps_the_voice():
+    p = participant()
+    p.history.append(ChatMessage("user", "Hello"))
+    events, cb = collector()
+    av = FakeAvatar(fail=True)
+    reply = Reply(p, FakeLLM(REPLY), FakeTTS(), cb, avatar=AvatarTrack(av, av.info, 25, 0))
+    await reply.run()
+    assert len(reply.spoken) == 3 and not [e for e in events if e[0] == "frame"]
+
+
+def test_ws_streams_video_frames_after_their_header(app, tmp_path):
+    av_dir = tmp_path / "avatars" / "maya"
+    av_dir.mkdir(parents=True)
+    for f in ("portrait.png", "idle.mp4"):
+        (av_dir / f).write_bytes(b"x")
+    (av_dir / "avatar.json").write_text(json.dumps(
+        {"id": "maya", "name": "Maya", "portrait": "portrait.png", "idle_video": "idle.mp4"}))
+    app.state.avatars = AvatarLibrary(tmp_path / "avatars")
+    app.state.config = load_config()
+    app.state.engines.avatar = FakeAvatar()
+    store = app.state.personas
+    pid = app.state.persona_id
+    store.update(pid, PersonaFields(name="Maya", voice_id="af_heart", avatar_id="maya"))
+
+    with TestClient(app).websocket_connect("/ws/meeting") as ws:
+        ws.send_json({"type": "start", "persona_id": pid})
+        started = ws.receive_json()
+        avatar = started["participants"][0]["avatar"]
+        assert avatar["ready"] and avatar["frames"] == 250 and avatar["idle_url"] == "/api/avatars/maya/idle"
+        assert started["clock"]["epoch_ms"] > 0
+        ws.send_json({"type": "user_text", "text": "Hello"})
+        msgs = read_until(ws, "reply_done")
+        frames = [i for i, m in enumerate(msgs) if m["type"] == "video_frame"]
+        assert len(frames) == 3 * 2
+        for i in frames:
+            assert msgs[i + 1]["type"] == "binary" and len(msgs[i + 1]["bytes"]) == msgs[i]["bytes"]
+        audio = [m for m in msgs if m["type"] == "audio"]
+        assert all("start_at" in a and a["duration_ms"] == 100 for a in audio)

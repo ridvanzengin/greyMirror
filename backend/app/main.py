@@ -1,6 +1,8 @@
 """FastAPI entry point.  Run:  uv run uvicorn app.main:app --port 8000"""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import shutil
 from contextlib import asynccontextmanager
@@ -9,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 
-from .api.conversation import router as conversation_router
+from .api.conversation import prepare_avatar, router as conversation_router
 from .api.library import router as library_router
 from .avatars import AvatarLibrary
 from .config import BACKEND_DIR, data_dir, load_config
@@ -43,8 +45,25 @@ async def lifespan(app: FastAPI):
     app.state.transcripts = TranscriptStore(root / "transcripts")
     app.state.engines = build_engines(cfg)
     await app.state.engines.start()
+    warmup = asyncio.create_task(prepare_all_avatars(app))
     yield
+    warmup.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await warmup
     await app.state.engines.stop()
+
+
+async def prepare_all_avatars(app: FastAPI) -> None:
+    """Load every library avatar into the avatar engine so the first meeting starts animated.
+    The first time an avatar is seen this analyses its idle video (minutes); later it is cached."""
+    engines = app.state.engines
+    if not engines.ready(engines.avatar):
+        return
+    for avatar in app.state.avatars.list():
+        try:
+            await prepare_avatar(app, avatar.id)
+        except Exception as e:  # one bad avatar must not stop the others
+            log.error("could not prepare avatar %s: %s", avatar.id, e)
 
 
 app = FastAPI(title="greyMirror", lifespan=lifespan)

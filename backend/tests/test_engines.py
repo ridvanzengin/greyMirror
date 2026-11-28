@@ -74,3 +74,13 @@ def test_whisper_missing_binary_is_engine_error():
 
 def test_resample_to_16k_length():
     assert len(_to_16k(AudioClip(np.zeros(24000, np.float32), 24000))) == 16000
+
+
+def test_resolve_path_keeps_symlinks(tmp_path):
+    from app.config import resolve_path
+    target = tmp_path / "real_python"
+    target.write_text("")
+    link = tmp_path / "venv_python"
+    link.symlink_to(target)
+    assert resolve_path(link) == link
+    assert resolve_path("a/../b").name == "b"

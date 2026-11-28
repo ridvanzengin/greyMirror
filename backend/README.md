@@ -19,6 +19,43 @@ sh vendor/whisper.cpp/models/download-ggml-model.sh small.en
 
 Kokoro downloads its weights (~330 MB, Apache 2.0) from Hugging Face on first start.
 
+### Avatar (MuseTalk 1.5)
+
+MuseTalk runs in its own Python environment as a worker process (`workers/musetalk_worker.py`),
+because it pins old diffusers/transformers versions. From the repo root:
+
+```bash
+git clone --depth 1 https://github.com/TMElyralab/MuseTalk vendor/MuseTalk
+cd vendor/MuseTalk
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python torch torchvision "diffusers==0.30.2" "transformers==4.39.2" \
+    "accelerate==0.28.0" "numpy<2" opencv-python soundfile librosa einops omegaconf face-alignment \
+    "huggingface_hub<0.26" coremltools gdown
+# weights (~3.7 GB)
+.venv/bin/huggingface-cli download TMElyralab/MuseTalk --local-dir models \
+    --include "musetalkV15/musetalk.json" "musetalkV15/unet.pth"
+.venv/bin/huggingface-cli download stabilityai/sd-vae-ft-mse --local-dir models/sd-vae \
+    --include config.json diffusion_pytorch_model.bin
+.venv/bin/huggingface-cli download openai/whisper-tiny --local-dir models/whisper \
+    --include config.json pytorch_model.bin preprocessor_config.json
+mkdir -p models/face-parse-bisent
+curl -L https://download.pytorch.org/models/resnet18-5c106cde.pth -o models/face-parse-bisent/resnet18-5c106cde.pth
+.venv/bin/gdown 154JgKpzCPW82qINcVieuPH3fZ2e0P812 -O models/face-parse-bisent/79999_iter.pth
+# re-save the (official PyTorch) ResNet weights in the current format so torch.load's safe mode accepts them
+.venv/bin/python -c "import torch; p='models/face-parse-bisent/resnet18-5c106cde.pth'; torch.save(torch.load(p, weights_only=False), p)"
+# convert the UNet to Core ML (runs on the Neural Engine; ~1 min)
+.venv/bin/python ../../experiments/avatar_musetalk/coreml_unet.py 4
+```
+
+Avatars must be **prepared** once: the worker analyses the idle video (~90 s for 250 frames)
+and caches the result in `data/avatars/<id>/.musetalk/`. The backend does this in the background
+at startup; later starts load the cache in a few seconds. Set `avatar.provider: none` in
+`config/models.yaml` to run voice-only.
+
+Rendering speed on an M3 Pro: ~24 fps while the LLM and TTS are also running, so talking frames
+are rendered at 20 fps (`avatar.fps`) to keep headroom. Each reply waits `avatar.lead_ms` (600 ms)
+before its first sentence plays so the first frames are ready in time.
+
 ## Run
 
 ```bash
@@ -71,8 +108,12 @@ Interactive docs: http://localhost:8000/docs
 The full protocol is documented at the top of `app/api/conversation.py`. In short: the client
 sends `start` (persona id), then `user_text` messages; the server streams `reply_text` deltas for
 captions and, per sentence, an `audio` JSON header followed by one binary frame of 16-bit mono
-PCM. Sending a new `user_text` (or `interrupt`) while the character is talking stops the reply;
-the character only remembers what it actually said.
+PCM, scheduled to start at a wall-clock `start_at`. With an avatar, `video_frame` headers + JPEG
+binary frames follow, each with the wall-clock time `at` it should be shown. While idle, the
+client plays the avatar's idle loop at frame `floor((Date.now() - epoch_ms) / 1000 * fps) % frames`;
+talking frames are rendered over exactly that idle frame, so switching is seamless. Sending a
+new `user_text` (or `interrupt`) stops the reply; the client should stop its playback too. The
+character only remembers what it actually said.
 
 Transcripts are saved to `data/transcripts/<meeting_id>.jsonl` when the persona's
 `history.persist` is on. Each persona's `history.max_turns` limits how much of the conversation
@@ -104,6 +145,9 @@ app/
     llm_ollama.py      streaming chat via Ollama
     stt_whisper_cpp.py managed whisper-server child process
     tts_kokoro.py      Kokoro-82M in a worker thread
+    avatar_musetalk.py client for the MuseTalk worker process
+workers/
+  musetalk_worker.py   MuseTalk in its own venv: prepare avatars, render talking frames
   personas/
     models.py          persona schema (Pydantic)
     store.py           file-based store with atomic writes

@@ -1,20 +1,31 @@
 """Meeting WebSocket and transcript routes.
 
-WebSocket /ws/meeting protocol (JSON text frames, plus binary frames for audio)
+WebSocket /ws/meeting protocol (JSON text frames, plus binary frames for audio and video)
 
 client -> server
   {"type": "start", "persona_id": "maya"}          start a meeting with one character
-  {"type": "user_text", "text": "..."}             say something (interrupts a reply in progress)
+  {"type": "user_text", "text": "..."}             say something; interrupts the character, so the
+                                                   client should stop any audio/video it is playing
   {"type": "interrupt"}                            stop the current reply
   {"type": "end"}                                  end the meeting
 
 server -> client
-  {"type": "meeting_started", "meeting_id", "participants": [{id, name, voice_id, avatar_id}]}
+  {"type": "meeting_started", "meeting_id", "clock": {"epoch_ms"},
+   "participants": [{id, name, voice_id, avatar: Avatar | null}]}
+      Avatar = {id, ready, frames, fps, width, height, idle_url, portrait_url}
+      While idle, show the idle video at frame floor((now_ms - epoch_ms) / 1000 * fps) % frames,
+      where now_ms is wall-clock time (Date.now()).
+  {"type": "avatar_ready", "participant_id", "avatar": Avatar}   avatar finished preparing
   {"type": "transcript", "entry": TranscriptEntry}  a finished line of the shared transcript
   {"type": "reply_started", "turn_id", "speaker_id"}
   {"type": "reply_text", "turn_id", "delta"}       streamed LLM text (live captions)
-  {"type": "audio", "turn_id", "seq", "text", "sample_rate", "format": "pcm_s16le", "bytes"}
-      followed immediately by one binary frame with that many bytes of mono PCM
+  {"type": "audio", "turn_id", "seq", "text", "start_at", "duration_ms", "sample_rate",
+   "format": "pcm_s16le", "bytes"}
+      followed immediately by one binary frame of mono PCM. Play it at wall-clock `start_at`
+      (ms); if that moment has passed, play it immediately.
+  {"type": "video_frame", "turn_id", "seq", "i", "at", "idle_index", "bytes"}
+      followed by one binary JPEG frame, to be shown at wall-clock `at` (ms) in place of the
+      idle video. Frames that arrive after `at` may be dropped.
   {"type": "reply_done", "turn_id", "interrupted"}
   {"type": "error", "message"}
   {"type": "meeting_ended", "meeting_id"}
@@ -28,9 +39,9 @@ import logging
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
-from ..engines.base import AudioClip, ChatMessage, EngineError
+from ..engines.base import AudioClip, AvatarFrame, AvatarInfo, ChatMessage, EngineError
 from ..meeting.meeting import USER_ID, Meeting, Participant, TranscriptEntry
-from ..meeting.pipeline import Reply, ReplyEvents
+from ..meeting.pipeline import AvatarTrack, Reply, ReplyEvents, Timeline
 from ..meeting.transcripts import TranscriptStore, TranscriptSummary
 from ..personas.store import PersonaNotFound
 
@@ -44,11 +55,17 @@ class MeetingSession:
         self.ws = ws
         state = ws.app.state
         self.engines, self.personas = state.engines, state.personas
+        self.avatars = getattr(state, "avatars", None)
         self.transcripts: TranscriptStore = state.transcripts
+        self.cfg = getattr(state, "config", None)
+        self.max_sentences = self.cfg.conversation.max_reply_sentences if self.cfg else 5
         self.meeting: Meeting | None = None
         self.participant: Participant | None = None
+        self.timeline = Timeline()
+        self.tracks: dict[str, AvatarTrack] = {}  # participant id -> ready avatar
         self._send_lock = asyncio.Lock()
         self._reply_task: asyncio.Task | None = None
+        self._bg: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ sending
     async def send(self, msg: dict, binary: bytes | None = None) -> None:
@@ -61,10 +78,15 @@ class MeetingSession:
     async def _send_text_delta(self, turn_id: str, delta: str) -> None:
         await self.send({"type": "reply_text", "turn_id": turn_id, "delta": delta})
 
-    async def _send_sentence(self, turn_id: str, seq: int, text: str, clip: AudioClip) -> None:
+    async def _send_sentence(self, turn_id: str, seq: int, text: str, clip: AudioClip, start_at: float) -> None:
         pcm = (np.clip(clip.samples, -1, 1) * 32767).astype("<i2").tobytes()
         await self.send({"type": "audio", "turn_id": turn_id, "seq": seq, "text": text,
+                         "start_at": round(start_at), "duration_ms": round(clip.duration_s * 1000),
                          "sample_rate": clip.sample_rate, "format": "pcm_s16le", "bytes": len(pcm)}, pcm)
+
+    async def _send_frame(self, turn_id: str, seq: int, frame: AvatarFrame, at: float) -> None:
+        await self.send({"type": "video_frame", "turn_id": turn_id, "seq": seq, "i": frame.index,
+                         "at": round(at), "idle_index": frame.idle_index, "bytes": len(frame.jpeg)}, frame.jpeg)
 
     async def error(self, message: str) -> None:
         await self.send({"type": "error", "message": message})
@@ -76,6 +98,38 @@ class MeetingSession:
             await asyncio.to_thread(self.transcripts.append, self.meeting, entry)
         await self.send({"type": "transcript", "entry": entry.model_dump(mode="json")})
 
+    # ------------------------------------------------------------------ avatars
+    def _avatar_json(self, avatar_id: str, info: AvatarInfo | None) -> dict:
+        out = {"id": avatar_id, "ready": info is not None,
+               "idle_url": f"/api/avatars/{avatar_id}/idle", "portrait_url": f"/api/avatars/{avatar_id}/portrait"}
+        if info:
+            out.update(frames=info.frames, fps=info.fps, width=info.width, height=info.height)
+        return out
+
+    def _avatar_for(self, p: Participant) -> tuple[str, AvatarInfo | None] | None:
+        """(avatar id, prepared info or None while preparing) if this participant has a usable avatar."""
+        aid = p.persona.avatar_id
+        if not aid or self.avatars is None or self.avatars.get(aid) is None:
+            return None
+        if not self.engines.ready(self.engines.avatar):
+            return None
+        return aid, self.engines.avatar.prepared(aid)
+
+    def _attach(self, p: Participant, info: AvatarInfo) -> None:
+        self.tracks[p.id] = AvatarTrack(self.engines.avatar, info, fps=self.cfg.avatar.fps,
+                                        lead_ms=self.cfg.avatar.lead_ms)
+
+    async def _prepare_in_background(self, p: Participant, avatar_id: str) -> None:
+        try:
+            info = await prepare_avatar(self.ws.app, avatar_id)
+        except EngineError as e:
+            log.error("avatar %s failed to prepare: %s", avatar_id, e)
+            return await self.error(f"avatar unavailable, continuing with voice only: {e}")
+        if self.meeting and p.id in self.meeting.participants:
+            self._attach(p, info)
+            await self.send({"type": "avatar_ready", "participant_id": p.id,
+                             "avatar": self._avatar_json(avatar_id, info)})
+
     # ------------------------------------------------------------------ commands
     async def start(self, persona_id: str) -> None:
         if self.meeting:
@@ -85,11 +139,25 @@ class MeetingSession:
         except PersonaNotFound:
             return await self.error(f"persona '{persona_id}' not found")
         self.meeting = Meeting()
+        self.timeline = Timeline()
         self.participant = self.meeting.add_participant(persona)
+        participants = []
+        for p in self.meeting.participants.values():
+            avatar = None
+            if found := self._avatar_for(p):
+                aid, info = found
+                avatar = self._avatar_json(aid, info)
+                if info:
+                    self._attach(p, info)
+                else:
+                    task = asyncio.create_task(self._prepare_in_background(p, aid))
+                    self._bg.add(task)
+                    task.add_done_callback(self._bg.discard)
+            participants.append({"id": p.id, "name": p.persona.name, "voice_id": p.persona.voice_id,
+                                 "avatar": avatar})
         log.info("meeting %s started with %s", self.meeting.id, persona.id)
-        await self.send({"type": "meeting_started", "meeting_id": self.meeting.id, "participants": [
-            {"id": p.id, "name": p.persona.name, "voice_id": p.persona.voice_id,
-             "avatar_id": p.persona.avatar_id} for p in self.meeting.participants.values()]})
+        await self.send({"type": "meeting_started", "meeting_id": self.meeting.id,
+                         "clock": {"epoch_ms": round(self.timeline.epoch_ms)}, "participants": participants})
 
     async def user_text(self, text: str) -> None:
         if not self.meeting:
@@ -98,6 +166,9 @@ class MeetingSession:
         if not text:
             return
         await self.interrupt()
+        # Speaking while the character's audio is still playing is a barge-in: the client stops
+        # its playback when the user sends, so the new reply must not queue behind the old one.
+        self.timeline.reset()
         await self.add_entry(TranscriptEntry(speaker_id=USER_ID, speaker_name="You", text=text))
         self.participant.history.append(ChatMessage("user", text))
         self._reply_task = asyncio.create_task(self._reply(self.participant))
@@ -108,10 +179,14 @@ class MeetingSession:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            # The client stops playback on reply_done(interrupted), so nothing is queued anymore.
+            self.timeline.reset()
 
     async def _reply(self, participant: Participant) -> None:
         reply = Reply(participant, self.engines.llm, self.engines.tts,
-                      ReplyEvents(self._send_text_delta, self._send_sentence))
+                      ReplyEvents(self._send_text_delta, self._send_sentence, self._send_frame),
+                      timeline=self.timeline, avatar=self.tracks.get(participant.id),
+                      max_sentences=self.max_sentences)
         await self.send({"type": "reply_started", "turn_id": reply.turn_id, "speaker_id": participant.id})
         try:
             await reply.run()
@@ -131,6 +206,7 @@ class MeetingSession:
             log.info("meeting %s ended (%d transcript entries)", self.meeting.id, len(self.meeting.transcript))
             await self.send({"type": "meeting_ended", "meeting_id": self.meeting.id})
         self.meeting = self.participant = None
+        self.tracks.clear()
 
     async def handle(self, msg: dict) -> None:
         match msg.get("type"):
@@ -144,6 +220,26 @@ class MeetingSession:
                 await self.end()
             case other:
                 await self.error(f"unknown message type {other!r}")
+
+    async def close(self) -> None:
+        """Stop generation and background work even if the browser tab closed mid-reply."""
+        tasks = [t for t in (self._reply_task, *self._bg) if t and not t.done()]
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+
+
+async def prepare_avatar(app, avatar_id: str) -> AvatarInfo:
+    """Prepare (or load from cache) an avatar from the library on the avatar engine."""
+    from ..config import resolve_path  # local: keeps this module importable without config files
+    lib = app.state.avatars
+    path = lib.file(avatar_id, "idle")
+    if path is None:
+        raise EngineError(f"avatar '{avatar_id}' has no idle video")
+    return await app.state.engines.avatar.prepare(avatar_id, resolve_path(path),
+                                                  resolve_path(lib.root / avatar_id / ".musetalk"))
 
 
 @router.websocket("/ws/meeting")
@@ -161,12 +257,7 @@ async def meeting_ws(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
-        # Stop generation even if the browser tab closed mid-reply.
-        task = session._reply_task
-        if task and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        await session.close()
 
 
 # ---------------------------------------------------------------- transcripts

@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 
 from ..config import AppConfig
-from .base import Engine, EngineError, EngineStatus, LLMEngine, STTEngine, TTSEngine
+from .base import AvatarEngine, Engine, EngineError, EngineStatus, LLMEngine, STTEngine, TTSEngine
 
 log = logging.getLogger(__name__)
 
@@ -16,10 +16,14 @@ class Engines:
     llm: LLMEngine
     stt: STTEngine
     tts: TTSEngine
+    avatar: AvatarEngine | None = None  # None = voice-only
     errors: dict[str, str] = field(default_factory=dict)
 
     def all(self) -> list[Engine]:
-        return [self.llm, self.stt, self.tts]
+        return [e for e in (self.llm, self.stt, self.tts, self.avatar) if e is not None]
+
+    def ready(self, engine: Engine | None) -> bool:
+        return engine is not None and engine.name not in self.errors
 
     async def start(self) -> None:
         """Start every engine. A failing engine is recorded, not fatal, so the app can still
@@ -57,4 +61,8 @@ def build_engines(cfg: AppConfig) -> Engines:
     if cfg.tts.provider == "kokoro":
         from .tts_kokoro import KokoroTTS
         tts = KokoroTTS(cfg.tts)
-    return Engines(llm=llm, stt=stt, tts=tts)
+    avatar = None
+    if cfg.avatar.provider == "musetalk":
+        from .avatar_musetalk import MuseTalkAvatar
+        avatar = MuseTalkAvatar(cfg.avatar)
+    return Engines(llm=llm, stt=stt, tts=tts, avatar=avatar)

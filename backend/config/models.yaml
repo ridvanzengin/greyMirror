@@ -2,6 +2,9 @@
 # Relative paths are resolved against the repository root.
 # Override the file location with GREYMIRROR_CONFIG=/path/to/models.yaml.
 
+conversation:
+  max_reply_sentences: 5   # hard cap on spoken sentences per reply
+
 llm:
   provider: ollama
   base_url: http://127.0.0.1:11434
@@ -32,4 +35,12 @@ tts:
   sample_rate: 24000
 
 avatar:
-  provider: none       # musetalk is wired in during Phase 1 step 4
+  provider: musetalk   # or "none" for voice-only
+  python: vendor/MuseTalk/.venv/bin/python
+  musetalk_dir: vendor/MuseTalk
+  unet_coreml: vendor/MuseTalk/models/musetalkV15/unet_b4.mlpackage
+  unet_compute_units: CPU_AND_NE   # Neural Engine; keeps the GPU for the LLM and TAESD
+  fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
+                                   # 20 keeps headroom (the idle loop still plays at its own 25 fps)
+  jpeg_quality: 85
+  lead_ms: 600                     # head start for rendering before each sentence plays
