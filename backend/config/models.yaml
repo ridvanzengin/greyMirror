@@ -54,6 +54,7 @@ avatar_engines:
     fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
                                      # 20 keeps headroom (the idle loop still plays at its own 25 fps)
     jpeg_quality: 85
+    latent_smoothing: 0.25           # 0-0.6: less teeth flicker between frames (0 = off)
     lead_ms: 700                     # head start for rendering before each sentence plays
     tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally
 

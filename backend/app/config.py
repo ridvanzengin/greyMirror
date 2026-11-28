@@ -66,6 +66,8 @@ class MuseTalkConfig(BaseModel):
     unet_compute_units: Literal["CPU_AND_NE", "CPU_AND_GPU", "ALL"] = "CPU_AND_NE"
     fps: float = 25
     jpeg_quality: int = Field(85, ge=30, le=100)
+    latent_smoothing: float = Field(0.25, ge=0, le=0.6, description="Blend each frame with the previous "
+                                    "one before decoding: less teeth flicker, slightly softer motion")
     lead_ms: int = Field(500, ge=0, description="Head start given to rendering before a sentence plays")
     tail_ms: int = Field(300, ge=0, le=2000, description="Silence rendered after each sentence so the "
                          "mouth closes naturally instead of snapping shut")

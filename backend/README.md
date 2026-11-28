@@ -74,7 +74,7 @@ from one portrait:
 | File | `avatar.json` key | Purpose |
 |---|---|---|
 | `portrait.png` | `portrait` | tiles, previews; Ampixa animates it |
-| `idle.mp4` | `idle_video` | shown while listening: sway, blinks, small nods |
+| `listen.mp4` | `idle_video` | shown while listening: the still pose with the same blinks plus a few small nods / a glance, so switching to and from talking only changes the mouth |
 | `still.mp4` | `talk_video` | MuseTalk's talking base: neutral pose, blinks only |
 | `gestures.json` + `gestures/*.mp4` | `gestures` | speech-timed gesture library (below) |
 
@@ -89,6 +89,12 @@ Avatars must be **prepared** once: the worker analyses the idle video (~90 s for
 and caches the result in `data/avatars/<id>/.musetalk/`. The backend does this in the background
 at startup; later starts load the cache in a few seconds. Set `avatar.provider: none` in
 `config/models.yaml` to run voice-only.
+
+Quality measures in the MuseTalk path: face boxes and blend masks are smoothed over time during
+preparation (detector noise made the mouth patch shake; mean box jump 0.62 → 0.15 px), and
+`latent_smoothing` (default 0.25) blends each frame with the previous one before decoding to
+reduce teeth flicker. MuseTalk generates the face at 256 px, which limits teeth detail; a better
+decoder does not help (measured identical sharpness with the full SD-VAE).
 
 Rendering speed on an M3 Pro: ~24 fps while the LLM and TTS are also running, so talking frames
 are rendered at 20 fps (`avatar.fps`) to keep headroom. Each reply waits `avatar.lead_ms` (600 ms)
