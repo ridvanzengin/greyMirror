@@ -8,3 +8,4 @@ models/
 node_modules/
 vendor/
 experiments/**/*.wav
+backend/smoke_reply.wav

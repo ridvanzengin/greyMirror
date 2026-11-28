@@ -1,0 +1,35 @@
+# Model and engine configuration. This is the only place model names and paths live.
+# Relative paths are resolved against the repository root.
+# Override the file location with GREYMIRROR_CONFIG=/path/to/models.yaml.
+
+llm:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: qwen3:4b-instruct-2507-q4_K_M
+  keep_alive: 30m
+  request_timeout_s: 120
+  options:
+    num_ctx: 4096
+    temperature: 0.8
+
+stt:
+  provider: whisper_cpp
+  # whisper-server is started and stopped by the backend.
+  server_binary: vendor/whisper.cpp/build/bin/whisper-server
+  model_path: vendor/whisper.cpp/models/ggml-small.en.bin
+  host: 127.0.0.1
+  port: 8178
+  language: en
+  threads: 6
+  startup_timeout_s: 30
+
+tts:
+  provider: kokoro
+  device: cpu          # measured faster than mps for Kokoro on M3 Pro
+  lang_code: a         # a = American English
+  repo_id: hexgrad/Kokoro-82M
+  default_voice: af_heart
+  sample_rate: 24000
+
+avatar:
+  provider: none       # musetalk is wired in during Phase 1 step 4
