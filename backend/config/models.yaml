@@ -62,8 +62,9 @@ avatar_engines:
     python: vendor/ampixa/.venv/bin/python
     renderer: realtime
     emotion:                         # empty, or: happy, neutral, sad, surprise, angry, fear, disgust, contempt
-    head_motion: 1.0                 # 0 = still head, 1.5 = livelier
+    head_motion: 0.5                 # 0 = still head, 1.5 = livelier (1.0 looked exaggerated)
     gestures: true                   # nods / tilts following the speech rhythm
+    gesture_strength: 0.4            # 1.0 = Ampixa's default amplitude (looked exaggerated)
     fps: 20
     jpeg_quality: 85
     lead_ms: 1000                    # Ampixa computes a whole sentence's motion before the first frame

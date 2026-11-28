@@ -24,6 +24,7 @@ class AmpixaAvatar(WorkerAvatar):
                 "--emotion", self.cfg.emotion or "",
                 "--head-motion", str(self.cfg.head_motion),
                 "--gestures", "auto" if self.cfg.gestures else "none",
+                "--gesture-strength", str(self.cfg.gesture_strength),
                 "--jpeg-quality", str(self.cfg.jpeg_quality)]
 
     def prepare_request(self, avatar_id: str, assets: AvatarAssets, cache_dir: Path) -> dict:
