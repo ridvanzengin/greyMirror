@@ -47,7 +47,7 @@ import logging
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
-from ..engines.base import AudioClip, AvatarFrame, AvatarInfo, ChatMessage, EngineError
+from ..engines.base import AudioClip, AvatarAssets, AvatarFrame, AvatarInfo, ChatMessage, EngineError
 from ..meeting.listener import ListenerConfig, VoiceListener, is_meaningful, silero_vad
 from ..meeting.meeting import USER_ID, Meeting, Participant, TranscriptEntry
 from ..meeting.pipeline import AvatarTrack, Reply, ReplyEvents, Timeline, now_ms
@@ -300,13 +300,17 @@ class MeetingSession:
 
 async def prepare_avatar(app, avatar_id: str) -> AvatarInfo:
     """Prepare (or load from cache) an avatar from the library on the avatar engine."""
-    from ..config import resolve_path  # local: keeps this module importable without config files
     lib = app.state.avatars
-    path = lib.file(avatar_id, "talk")  # the talking base loop (falls back to the idle loop)
-    if path is None:
-        raise EngineError(f"avatar '{avatar_id}' has no video")
-    return await app.state.engines.avatar.prepare(avatar_id, resolve_path(path),
-                                                  resolve_path(lib.root / avatar_id / ".musetalk"))
+    idle = lib.file(avatar_id, "idle")
+    if idle is None:
+        raise EngineError(f"avatar '{avatar_id}' has no idle video")
+    assets = AvatarAssets(idle_video=idle, talk_video=lib.file(avatar_id, "talk"),
+                          portrait=lib.file(avatar_id, "portrait"))
+    engine = app.state.engines.avatar
+    try:
+        return await engine.prepare(avatar_id, assets, lib.root / avatar_id / f".{engine.name.split('.')[-1]}")
+    except ValueError as e:
+        raise EngineError(str(e)) from e
 
 
 @router.websocket("/ws/meeting")

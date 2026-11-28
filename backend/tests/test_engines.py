@@ -84,3 +84,43 @@ def test_resolve_path_keeps_symlinks(tmp_path):
     link.symlink_to(target)
     assert resolve_path(link) == link
     assert resolve_path("a/../b").name == "b"
+
+
+def test_avatar_provider_selects_engine(tmp_path):
+    import yaml
+    from pathlib import Path
+
+    from app.engines.avatar_ampixa import AmpixaAvatar
+    from app.engines.avatar_musetalk import MuseTalkAvatar
+    from app.engines.base import AvatarAssets
+    from app.engines.registry import build_engines
+
+    base = yaml.safe_load(open(DEFAULT_CONFIG))
+    assert base["avatar"] == "musetalk"  # MuseTalk stays the default
+    assert isinstance(build_engines(load_config(DEFAULT_CONFIG)).avatar, MuseTalkAvatar)
+
+    base.pop("avatar_engines")
+    base["avatar"] = {"provider": "ampixa", "emotion": "happy"}
+    cfg_file = tmp_path / "models.yaml"
+    cfg_file.write_text(yaml.safe_dump(base))
+    engine = build_engines(load_config(cfg_file)).avatar
+    assert isinstance(engine, AmpixaAvatar) and engine.cfg.fps == 20
+    assert "--emotion" in engine.worker_command() and "happy" in engine.worker_command()
+    assets = AvatarAssets(idle_video=Path("idle.mp4"), talk_video=Path("speaking.mp4"), portrait=Path("p.png"))
+    assert engine.prepare_request("maya", assets, Path("cache")) == {
+        "portrait": "p.png", "idle_video": "idle.mp4", "cache_dir": "cache"}
+
+    base["avatar"] = {"provider": "none"}
+    cfg_file.write_text(yaml.safe_dump(base))
+    assert build_engines(load_config(cfg_file)).avatar is None
+
+
+def test_avatar_engine_env_override(monkeypatch):
+    import pytest as _pytest
+    monkeypatch.setenv("GREYMIRROR_AVATAR", "ampixa")
+    assert load_config(DEFAULT_CONFIG).avatar.provider == "ampixa"
+    monkeypatch.setenv("GREYMIRROR_AVATAR", "none")
+    assert load_config(DEFAULT_CONFIG).avatar.provider == "none"
+    monkeypatch.setenv("GREYMIRROR_AVATAR", "bogus")
+    with _pytest.raises(ValueError, match="not defined"):
+        load_config(DEFAULT_CONFIG)

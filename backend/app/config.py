@@ -88,16 +88,40 @@ class ListeningConfig(BaseModel):
     max_utterance_s: float = 30
 
 
+class AmpixaConfig(BaseModel):
+    """Experimental whole-face engine (Ampixa/talkinghead, Apache-2.0)."""
+    provider: Literal["ampixa"] = "ampixa"
+    python: str = "vendor/ampixa/.venv/bin/python"
+    renderer: Literal["realtime", "full", "auto"] = "realtime"
+    emotion: str | None = None       # angry, disgust, fear, happy, neutral, sad, surprise, contempt
+    head_motion: float = Field(1.0, ge=0, le=2)
+    gestures: bool = True            # nods / tilts from speech rhythm
+    fps: float = 20
+    jpeg_quality: int = Field(85, ge=30, le=100)
+    lead_ms: int = Field(1000, ge=0)  # Ampixa computes a sentence's motion before its first frame
+    tail_ms: int = Field(300, ge=0, le=2000)
+    startup_timeout_s: float = 120
+
+
 class AppConfig(BaseModel):
     conversation: ConversationConfig = ConversationConfig()
     listening: ListeningConfig = ListeningConfig()
     llm: OllamaConfig
     stt: WhisperCppConfig
     tts: KokoroConfig
-    avatar: NoAvatarConfig | MuseTalkConfig = Field(default_factory=NoAvatarConfig, discriminator="provider")
+    avatar: NoAvatarConfig | MuseTalkConfig | AmpixaConfig = Field(default_factory=NoAvatarConfig,
+                                                                   discriminator="provider")
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
     path = Path(path or os.environ.get("GREYMIRROR_CONFIG") or DEFAULT_CONFIG)
     with open(path) as f:
-        return AppConfig.model_validate(yaml.safe_load(f))
+        raw = yaml.safe_load(f)
+    # `avatar` may name one of `avatar_engines`; GREYMIRROR_AVATAR overrides the choice.
+    engines = raw.pop("avatar_engines", {}) or {}
+    choice = os.environ.get("GREYMIRROR_AVATAR") or raw.get("avatar")
+    if isinstance(choice, str):
+        if choice not in engines:
+            raise ValueError(f"avatar engine '{choice}' is not defined in avatar_engines ({', '.join(engines)})")
+        raw["avatar"] = engines[choice]
+    return AppConfig.model_validate(raw)

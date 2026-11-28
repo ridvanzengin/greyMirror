@@ -65,4 +65,7 @@ def build_engines(cfg: AppConfig) -> Engines:
     if cfg.avatar.provider == "musetalk":
         from .avatar_musetalk import MuseTalkAvatar
         avatar = MuseTalkAvatar(cfg.avatar)
+    elif cfg.avatar.provider == "ampixa":
+        from .avatar_ampixa import AmpixaAvatar
+        avatar = AmpixaAvatar(cfg.avatar)
     return Engines(llm=llm, stt=stt, tts=tts, avatar=avatar)

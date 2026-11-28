@@ -6,6 +6,7 @@
 #   scripts/dev.sh           start everything
 #   scripts/dev.sh --check   only check prerequisites
 #   scripts/dev.sh --open    start and open the browser when ready
+#   GREYMIRROR_AVATAR=ampixa scripts/dev.sh   use another avatar engine from models.yaml
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,12 +29,13 @@ warn() { echo "  ${yellow}!${reset} $*"; }
 fail() { echo "  ${red}✗${reset} $*"; FAILED=1; }
 FAILED=0
 
-config_value() {  # read a value from backend/config/models.yaml: config_value avatar.python
-  "$ROOT/backend/.venv/bin/python" - "$1" <<'PY' 2>/dev/null
-import sys, yaml
-cfg = yaml.safe_load(open("backend/config/models.yaml"))
+config_value() {  # a value from the resolved config (honours GREYMIRROR_AVATAR): config_value avatar.python
+  (cd "$ROOT/backend" && .venv/bin/python - "$1" <<'PY' 2>/dev/null)
+import sys
+from app.config import load_config
+cfg = load_config()
 for key in sys.argv[1].split("."):
-    cfg = (cfg or {}).get(key)
+    cfg = getattr(cfg, key, None)
 print(cfg if cfg is not None else "")
 PY
 }
@@ -69,11 +71,18 @@ for key in stt.server_binary stt.model_path; do
   p="$(config_value "$key")"
   [ -e "$ROOT/$p" ] || [ -e "$p" ] && ok "$key" || fail "$key not found: $p (see backend/README.md)"
 done
-if [ "$(config_value avatar.provider)" = "musetalk" ]; then
-  py="$(config_value avatar.python)"; ml="$(config_value avatar.unet_coreml)"
-  if [ -e "$ROOT/$py" ] && [ -e "$ROOT/$ml" ]; then ok "MuseTalk avatar"
-  else warn "MuseTalk not set up ($py / $ml) — meetings will be voice-only (see backend/README.md)"; fi
-fi
+case "$(config_value avatar.provider)" in
+  musetalk)
+    py="$(config_value avatar.python)"; ml="$(config_value avatar.unet_coreml)"
+    if [ -e "$ROOT/$py" ] && [ -e "$ROOT/$ml" ]; then ok "avatar: MuseTalk"
+    else warn "MuseTalk not set up ($py / $ml) — meetings will be voice-only (see backend/README.md)"; fi ;;
+  ampixa)
+    py="$(config_value avatar.python)"
+    if [ -e "$ROOT/$py" ]; then ok "avatar: Ampixa (experimental)"
+    else warn "Ampixa not set up ($py) — meetings will be voice-only (see backend/README.md)"; fi ;;
+  none) ok "avatar: off (voice only)" ;;
+  *) fail "avatar configuration could not be read (check backend/config/models.yaml)" ;;
+esac
 
 if [ ! -d frontend/node_modules ] || [ frontend/package-lock.json -nt frontend/node_modules/.package-lock.json ]; then
   warn "frontend dependencies missing or outdated — installing"
