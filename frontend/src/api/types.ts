@@ -42,11 +42,20 @@ export interface EngineStatus {
   name: string;
   ready: boolean;
   detail: string;
+  memory_gb: number | null;
 }
 
 export interface Health {
   ok: boolean;
   engines: EngineStatus[];
+  memory: { backend_gb: number; system_available_gb: number; system_total_gb: number };
+}
+
+export interface TranscriptSummary {
+  meeting_id: string;
+  started_at: string;
+  participants: { id: string; name: string }[];
+  entries: number;
 }
 
 // ---------------------------------------------------------------- meeting protocol

@@ -1,5 +1,7 @@
 # Phase 0 — Feasibility Report
 
+> Historical (Phase 0). For the current state, stack and open issues see [status.md](status.md).
+
 Date: 2026-11-28 · Hardware: Apple M3 Pro, 18 GB unified memory, macOS 26.5
 
 **Verdict: a single real-time talking character is feasible on this machine.** Every component

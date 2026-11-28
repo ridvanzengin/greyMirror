@@ -15,6 +15,7 @@ from .api.conversation import prepare_avatar, router as conversation_router
 from .api.library import router as library_router
 from .avatars import AvatarLibrary
 from .config import BACKEND_DIR, data_dir, load_config
+from .engines.memory import system_summary
 from .engines.registry import build_engines
 from .meeting.transcripts import TranscriptStore
 from .personas.store import PersonaStore
@@ -58,12 +59,22 @@ async def prepare_all_avatars(app: FastAPI) -> None:
     The first time an avatar is seen this analyses its idle video (minutes); later it is cached."""
     engines = app.state.engines
     if not engines.ready(engines.avatar):
+        await log_memory(app)
         return
     for avatar in app.state.avatars.list():
         try:
             await prepare_avatar(app, avatar.id)
         except Exception as e:  # one bad avatar must not stop the others
             log.error("could not prepare avatar %s: %s", avatar.id, e)
+    await log_memory(app)
+
+
+async def log_memory(app: FastAPI) -> None:
+    """One line with the memory of every engine, once everything is loaded."""
+    parts = [f"{s.name}={s.memory_gb:.2f}GB" for s in await app.state.engines.statuses() if s.memory_gb is not None]
+    m = system_summary()
+    log.info("memory: %s backend(incl. TTS/VAD)=%.2fGB system available %.1f/%.1fGB",
+             " ".join(parts), m["backend_gb"], m["system_available_gb"], m["system_total_gb"])
 
 
 app = FastAPI(title="greyMirror", lifespan=lifespan)
@@ -74,7 +85,8 @@ app.include_router(conversation_router)
 @app.get("/api/health")
 async def health(request: Request):
     statuses = await request.app.state.engines.statuses()
-    return {"ok": all(s.ready for s in statuses), "engines": [asdict(s) for s in statuses]}
+    return {"ok": all(s.ready for s in statuses), "engines": [asdict(s) for s in statuses],
+            "memory": system_summary()}
 
 
 @app.get("/api/voices")

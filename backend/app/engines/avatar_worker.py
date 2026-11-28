@@ -21,6 +21,7 @@ import numpy as np
 
 from ..config import BACKEND_DIR
 from .base import AudioClip, AvatarAssets, AvatarEngine, AvatarFrame, AvatarInfo, EngineError, EngineStatus
+from .memory import process_tree_gb
 
 log = logging.getLogger(__name__)
 WORKER_SR = 16000
@@ -91,7 +92,8 @@ class WorkerAvatar(AvatarEngine):
         if not self._proc or self._proc.returncode is not None or not self._ready.is_set():
             return EngineStatus(self.name, False, self._error or "worker not running")
         names = ", ".join(self._prepared) or "none prepared yet"
-        return EngineStatus(self.name, True, f"{self.label} (avatars: {names})")
+        return EngineStatus(self.name, True, f"{self.label} (avatars: {names})",
+                            memory_gb=process_tree_gb(self._proc.pid))
 
     # ------------------------------------------------------------------ protocol
     async def _send(self, header: dict, payload: bytes = b"") -> None:

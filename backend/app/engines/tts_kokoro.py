@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -21,6 +23,22 @@ _VOICES = {
 }
 
 
+def _hub_cache() -> Path:
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"])
+    return Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
+
+
+def cache_complete(repo_id: str, voices: list[str]) -> bool:
+    """True if the model, its config and every listed voice are already downloaded."""
+    snapshots = _hub_cache() / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    for snap in snapshots.glob("*") if snapshots.exists() else []:
+        needed = ["config.json", "kokoro-v1_0.pth", *(f"voices/{v}.pt" for v in voices)]
+        if all((snap / f).exists() for f in needed):
+            return True
+    return False
+
+
 class KokoroTTS(TTSEngine):
     name = "tts.kokoro"
 
@@ -31,6 +49,12 @@ class KokoroTTS(TTSEngine):
 
     async def start(self) -> None:
         t = time.perf_counter()
+        voice_ids = [v.id for v in self.voices()]
+        # Local-first: once everything is cached, never contact Hugging Face again. Must be set
+        # before huggingface_hub is imported (it is imported by kokoro, inside _load).
+        self._offline = "HF_HUB_OFFLINE" not in os.environ and cache_complete(self.cfg.repo_id, voice_ids)
+        if self._offline:
+            os.environ["HF_HUB_OFFLINE"] = "1"
         try:
             self._pipe = await asyncio.to_thread(self._load)
         except ImportError as e:
@@ -42,7 +66,16 @@ class KokoroTTS(TTSEngine):
 
     def _load(self):
         from kokoro import KPipeline
-        return KPipeline(lang_code=self.cfg.lang_code, repo_id=self.cfg.repo_id, device=self.cfg.device)
+        pipe = KPipeline(lang_code=self.cfg.lang_code, repo_id=self.cfg.repo_id, device=self.cfg.device)
+        if not self._offline:
+            # First (online) run: fetch every offered voice now, so later starts can run offline
+            # and picking a new voice in the persona editor never needs the network.
+            for v in self.voices():
+                pipe.load_voice(v.id)
+            log.info("kokoro: cached %d voices; next start runs offline", len(self.voices()))
+        else:
+            log.info("kokoro: all files cached, running offline")
+        return pipe
 
     async def status(self) -> EngineStatus:
         return EngineStatus(self.name, self._pipe is not None,

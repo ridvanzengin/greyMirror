@@ -8,6 +8,7 @@ runs on your machine.
 |---|---|---|
 | Backend (FastAPI, engines, MuseTalk worker) | `backend/` | [backend/README.md](backend/README.md) |
 | Frontend (React + Vite) | `frontend/` | below |
+| **Project status, roadmap, open issues** | `docs/status.md` | |
 | Phase 0 feasibility report | `docs/feasibility-report.md` | |
 | Benchmarks and avatar-asset pipeline | `experiments/` | |
 
@@ -19,6 +20,7 @@ make dev        # checks prerequisites, installs missing dependencies, starts Ol
 make open       # same, and opens the browser
 make check      # only check prerequisites
 make test       # backend and frontend tests
+make test-e2e   # browser journey against the running app (E2E_MIC_WAV=question.wav adds the mic)
 make dev AVATAR=ampixa   # try the experimental whole-face avatar engine (see backend/README.md)
 ```
 
@@ -39,6 +41,8 @@ for the VAE weights). Real problems show up as `ERROR` lines and in `/api/health
   speaking (Silero VAD), transcribes it (whisper.cpp) and the character answers.
 - Talking or typing while the character speaks interrupts it.
 - Use headphones if you can: echo cancellation helps, but loud speakers can still trigger the mic.
+- Past meetings are under **History** in the lobby. The header shows each engine's status and memory.
+- After the first start everything runs offline (Kokoro's model and voices are cached once).
 
 ### Running it by hand
 

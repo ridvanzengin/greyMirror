@@ -16,6 +16,7 @@ import soundfile as sf
 
 from ..config import WhisperCppConfig, resolve_path
 from .base import AudioClip, EngineError, EngineStatus, STTEngine
+from .memory import process_tree_gb
 
 log = logging.getLogger(__name__)
 WHISPER_SR = 16000
@@ -67,7 +68,8 @@ class WhisperCppSTT(STTEngine):
     async def status(self) -> EngineStatus:
         if not self._proc or self._proc.returncode is not None:
             return EngineStatus(self.name, False, "whisper-server not running")
-        return EngineStatus(self.name, True, resolve_path(self.cfg.model_path).name)
+        return EngineStatus(self.name, True, resolve_path(self.cfg.model_path).name,
+                            memory_gb=process_tree_gb(self._proc.pid))
 
     async def transcribe(self, audio: AudioClip, language: str | None = None) -> str:
         t0 = time.perf_counter()

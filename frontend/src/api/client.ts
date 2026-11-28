@@ -1,4 +1,4 @@
-import type { AvatarSummary, Health, Persona, PersonaFields, Voice } from "./types";
+import type { AvatarSummary, Health, Persona, PersonaFields, TranscriptEntry, TranscriptSummary, Voice } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -32,6 +32,8 @@ export const api = {
   voices: () => request<Voice[]>("/api/voices"),
   avatars: () => request<AvatarSummary[]>("/api/avatars"),
   portraitUrl: (avatarId: string) => `/api/avatars/${avatarId}/portrait`,
+  transcripts: () => request<TranscriptSummary[]>("/api/transcripts"),
+  transcript: (meetingId: string) => request<TranscriptEntry[]>(`/api/transcripts/${meetingId}`),
 
   personas: () => request<Persona[]>("/api/personas"),
   createPersona: (fields: PersonaFields) =>
