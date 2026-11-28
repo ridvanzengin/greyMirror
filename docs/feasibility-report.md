@@ -131,7 +131,7 @@ entirely from open models, without any third-party footage:
 * Result: `experiments/avatar_source/out/portrait_42_seed_42_idle.mp4` (idle loop) and
   `experiments/avatar_source/out/talk/musetalk_coreml_taesd.mp4` (lip-synced to Kokoro).
   Lip-sync ran at 20.5 fps on this avatar, 0.43 s to first frames.
-* Scripts: `experiments/avatar_source/idle_loop.py`.
+* Scripts: `experiments/avatar_source/make_loops.py` (renders the `idle` and `speaking` loops).
 
 ## Risks and open questions
 

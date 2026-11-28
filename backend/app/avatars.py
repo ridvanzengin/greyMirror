@@ -1,8 +1,8 @@
 """Avatar library: data/avatars/<id>/avatar.json plus its media files.
 
-An avatar is the visual identity a persona can use: a portrait (for tiles and previews) and an
-idle-loop video (what MuseTalk animates). Assets are produced offline, see
-experiments/avatar_source/.
+An avatar is the visual identity a persona can use: a portrait (for tiles and previews), an
+idle loop (shown while listening) and optionally a talking loop with gestures that MuseTalk
+renders the lips over. Assets are produced offline with experiments/avatar_source/make_loops.py.
 """
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ class Avatar(BaseModel):
     name: str
     portrait: str = Field(description="file name inside the avatar folder")
     idle_video: str
+    talk_video: str | None = Field(None, description="base loop the lips are rendered over while "
+                                   "talking (same length as idle_video); defaults to idle_video")
     source: str = Field("", description="how the asset was produced, for licensing")
     license: str = ""
 
@@ -50,7 +52,7 @@ class AvatarLibrary:
     def file(self, avatar_id: str, kind: str) -> Path | None:
         if not _ID_RE.match(avatar_id) or (a := self.get(avatar_id)) is None:
             return None
-        name = {"portrait": a.portrait, "idle": a.idle_video}.get(kind)
+        name = {"portrait": a.portrait, "idle": a.idle_video, "talk": a.talk_video or a.idle_video}.get(kind)
         if not name:
             return None
         path = (self.root / avatar_id / name).resolve()

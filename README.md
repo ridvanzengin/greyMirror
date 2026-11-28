@@ -13,33 +13,36 @@ runs on your machine.
 
 ## Run
 
-Use two terminals, both starting in the repository root (`greyMirror/`). Ollama must be running.
-
-Terminal 1, backend (first time: follow the prerequisites in backend/README.md):
-
 ```bash
-cd backend
-uv sync --extra kokoro
-uv run uvicorn app.main:app --port 8000
+make dev        # checks prerequisites, installs missing dependencies, starts Ollama (if needed),
+                # the backend (:8000) and the frontend (:5180); Ctrl-C stops everything
+make open       # same, and opens the browser
+make check      # only check prerequisites
+make test       # backend and frontend tests
 ```
 
-Terminal 2, frontend:
+First time on a new machine, follow the prerequisites in [backend/README.md](backend/README.md)
+(Ollama model, whisper.cpp, and MuseTalk for the video avatar); `make check` tells you what is
+missing.
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Then open http://localhost:5180.
+The backend's first start analyses each avatar's talking loop (~90 s, cached afterwards); until
+then meetings run voice-only and switch to video automatically.
 
 The backend log contains some harmless third-party warnings at startup (for example
 "Torch version … has not been tested with coremltools" or "Defaulting to unsafe serialization"
 for the VAE weights). Real problems show up as `ERROR` lines and in `/api/health`.
 
-The backend's first start analyses each avatar's idle video (~90 s, cached afterwards); until
-then meetings run voice-only and switch to video automatically. Engine status is shown at the
-top right of the persona library.
+### In a meeting
+
+- Type in the transcript panel, or press **Unmute** and talk: the backend detects when you stop
+  speaking (Silero VAD), transcribes it (whisper.cpp) and the character answers.
+- Talking or typing while the character speaks interrupts it.
+- Use headphones if you can: echo cancellation helps, but loud speakers can still trigger the mic.
+
+### Running it by hand
+
+Two terminals from the repository root: `cd backend && uv sync --extra kokoro --extra vad && uv run
+uvicorn app.main:app --port 8000`, and `cd frontend && npm install && npm run dev`.
 
 ## Frontend layout
 

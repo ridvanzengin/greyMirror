@@ -5,6 +5,12 @@
 conversation:
   max_reply_sentences: 5   # hard cap on spoken sentences per reply
 
+listening:                 # microphone turn detection (Silero VAD)
+  threshold: 0.5           # speech probability that counts as talking
+  busy_threshold: 0.75     # stricter while the character talks (echo guard)
+  end_silence_ms: 600      # pause that ends your turn
+  barge_in_ms: 400         # talk this long over the character to interrupt it
+
 llm:
   provider: ollama
   base_url: http://127.0.0.1:11434
@@ -44,3 +50,4 @@ avatar:
                                    # 20 keeps headroom (the idle loop still plays at its own 25 fps)
   jpeg_quality: 85
   lead_ms: 600                     # head start for rendering before each sentence plays
+  tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally

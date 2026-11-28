@@ -20,27 +20,51 @@ describe("clock", () => {
 });
 
 describe("FrameBuffer", () => {
-  it("shows the latest due frame and falls back to idle when frames run out", () => {
+  const cur = <T,>(fb: FrameBuffer<T>, now: number) => fb.pick(now)?.current ?? null;
+
+  it("shows the due frame and falls back to idle when frames run out", () => {
     const disposed: string[] = [];
     const fb = new FrameBuffer<string>(50, (s) => disposed.push(s));
     fb.push(1000, "a");
     fb.push(1050, "b");
     fb.push(1100, "c");
     expect(fb.pick(990)).toBeNull(); // nothing due yet
-    expect(fb.pick(1000)).toBe("a");
-    expect(fb.pick(1060)).toBe("b");
+    expect(cur(fb, 1000)).toBe("a");
+    expect(cur(fb, 1060)).toBe("b");
     expect(disposed).toEqual(["a"]);
-    expect(fb.pick(1120)).toBe("c");
-    expect(fb.pick(1170)).toBe("c"); // within 1.5 intervals: hold the last frame
+    expect(cur(fb, 1120)).toBe("c");
+    expect(cur(fb, 1170)).toBe("c"); // within 1.5 intervals: hold the last frame
     expect(fb.pick(1200)).toBeNull(); // stale: back to idle
     expect(fb.size).toBe(0);
+  });
+
+  it("returns the next frame and a blend factor between them", () => {
+    const fb = new FrameBuffer<string>(50);
+    fb.push(1000, "a");
+    fb.push(1050, "b");
+    expect(fb.pick(1025)).toEqual({ current: "a", next: "b", t: 0.5 });
+    expect(fb.pick(1050)).toEqual({ current: "b", next: null, t: 0 });
+  });
+
+  it("prefers a newer sentence over the previous sentence's tail", () => {
+    const disposed: string[] = [];
+    const fb = new FrameBuffer<string>(50, (s) => disposed.push(s));
+    fb.push(1000, "s0-a", 0);
+    fb.push(1050, "s0-tail1", 0);
+    fb.push(1100, "s0-tail2", 0);
+    fb.push(1040, "s1-a", 1);
+    fb.push(1090, "s1-b", 1);
+    expect(cur(fb, 1020)).toBe("s0-a");
+    expect(cur(fb, 1055)).toBe("s1-a"); // s1 has started: its frames win
+    expect(disposed).toContain("s0-tail2"); // the old tail is dropped even though it is in the future
+    expect(cur(fb, 1100)).toBe("s1-b");
   });
 
   it("keeps frames sorted even if they arrive out of order", () => {
     const fb = new FrameBuffer<string>(50);
     fb.push(1050, "b");
     fb.push(1000, "a");
-    expect(fb.pick(1010)).toBe("a");
+    expect(cur(fb, 1010)).toBe("a");
   });
 
   it("clear disposes everything", () => {

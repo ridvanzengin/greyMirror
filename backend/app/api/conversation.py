@@ -4,6 +4,8 @@ WebSocket /ws/meeting protocol (JSON text frames, plus binary frames for audio a
 
 client -> server
   {"type": "start", "persona_id": "maya"}          start a meeting with one character
+  {"type": "mic", "on": true}                      start / stop listening to the microphone
+  binary frames                                    microphone audio: 16 kHz mono PCM s16le
   {"type": "user_text", "text": "..."}             say something; interrupts the character, so the
                                                    client should stop any audio/video it is playing
   {"type": "interrupt"}                            stop the current reply
@@ -26,8 +28,12 @@ server -> client
       (ms); if that moment has passed, play it immediately.
   {"type": "video_frame", "turn_id", "seq", "i", "at", "idle_index", "bytes"}
       followed by one binary JPEG frame, to be shown at wall-clock `at` (ms) in place of the
-      idle video. Frames that arrive after `at` may be dropped.
+      idle video. Frames that arrive after `at` may be dropped. Each sentence's frames run a
+      little past its audio (closing the mouth); where they overlap the next sentence's frames,
+      show the newer sentence.
   {"type": "reply_done", "turn_id", "interrupted"}
+  {"type": "user_speaking", "speaking": bool, "transcribing"?: bool}   microphone turn detection
+  {"type": "barge_in"}                             the user talked over the character: stop playback
   {"type": "error", "message"}
   {"type": "meeting_ended", "meeting_id"}
 """
@@ -35,14 +41,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from ..engines.base import AudioClip, AvatarFrame, AvatarInfo, ChatMessage, EngineError
+from ..meeting.listener import ListenerConfig, VoiceListener, is_meaningful, silero_vad
 from ..meeting.meeting import USER_ID, Meeting, Participant, TranscriptEntry
-from ..meeting.pipeline import AvatarTrack, Reply, ReplyEvents, Timeline
+from ..meeting.pipeline import AvatarTrack, Reply, ReplyEvents, Timeline, now_ms
 from ..meeting.transcripts import TranscriptStore, TranscriptSummary
 from ..personas.store import PersonaNotFound
 
@@ -67,6 +75,7 @@ class MeetingSession:
         self._send_lock = asyncio.Lock()
         self._reply_task: asyncio.Task | None = None
         self._bg: set[asyncio.Task] = set()
+        self.listener: VoiceListener | None = None
 
     # ------------------------------------------------------------------ sending
     async def send(self, msg: dict, binary: bytes | None = None) -> None:
@@ -119,7 +128,7 @@ class MeetingSession:
 
     def _attach(self, p: Participant, info: AvatarInfo) -> None:
         self.tracks[p.id] = AvatarTrack(self.engines.avatar, info, fps=self.cfg.avatar.fps,
-                                        lead_ms=self.cfg.avatar.lead_ms)
+                                        lead_ms=self.cfg.avatar.lead_ms, tail_ms=self.cfg.avatar.tail_ms)
 
     async def _prepare_in_background(self, p: Participant, avatar_id: str) -> None:
         try:
@@ -208,12 +217,68 @@ class MeetingSession:
             log.info("meeting %s ended (%d transcript entries)", self.meeting.id, len(self.meeting.transcript))
             await self.send({"type": "meeting_ended", "meeting_id": self.meeting.id})
         self.meeting = self.participant = None
+        self.listener = None
         self.tracks.clear()
+
+    # ------------------------------------------------------------------ microphone
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def mic(self, on: bool) -> None:
+        if not on:
+            self.listener = None
+            return
+        if not self.engines.ready(self.engines.stt):
+            return await self.error("speech recognition is not available (see /api/health)")
+        try:
+            vad = await asyncio.to_thread(self._vad_factory())
+        except ImportError:
+            return await self.error("voice detection is not installed: run `uv sync --extra vad`")
+        settings = self.cfg.listening.model_dump() if self.cfg else {}
+        self.listener = VoiceListener(vad, ListenerConfig(**settings))
+
+    def _vad_factory(self):
+        return getattr(self.ws.app.state, "vad_factory", silero_vad)
+
+    def _character_busy(self) -> bool:
+        reply_running = self._reply_task is not None and not self._reply_task.done()
+        return reply_running or self.timeline.end_ms > now_ms()
+
+    async def audio_in(self, data: bytes) -> None:
+        if not self.listener or not self.meeting:
+            return
+        samples = np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float32) / 32768
+        for ev in self.listener.feed(samples, character_busy=self._character_busy()):
+            if ev.kind == "speech_start":
+                await self.send({"type": "user_speaking", "speaking": True})
+            elif ev.kind == "barge_in":
+                await self.interrupt()
+                self.timeline.reset()
+                await self.send({"type": "barge_in"})
+            elif ev.kind == "discarded":
+                await self.send({"type": "user_speaking", "speaking": False})
+            elif ev.kind == "speech_end":
+                await self.send({"type": "user_speaking", "speaking": False, "transcribing": True})
+                self._spawn(self._transcribe(ev.audio))
+
+    async def _transcribe(self, audio: np.ndarray) -> None:
+        try:
+            text = await self.engines.stt.transcribe(AudioClip(audio, 16000))
+        except EngineError as e:
+            return await self.error(f"speech recognition failed: {e}")
+        if is_meaningful(text) and self.meeting:
+            await self.user_text(text)
+        else:
+            await self.send({"type": "user_speaking", "speaking": False, "transcribing": False})
 
     async def handle(self, msg: dict) -> None:
         match msg.get("type"):
             case "start":
                 await self.start(str(msg.get("persona_id", "")))
+            case "mic":
+                await self.mic(bool(msg.get("on")))
             case "user_text":
                 await self.user_text(str(msg.get("text", "")))
             case "interrupt":
@@ -237,9 +302,9 @@ async def prepare_avatar(app, avatar_id: str) -> AvatarInfo:
     """Prepare (or load from cache) an avatar from the library on the avatar engine."""
     from ..config import resolve_path  # local: keeps this module importable without config files
     lib = app.state.avatars
-    path = lib.file(avatar_id, "idle")
+    path = lib.file(avatar_id, "talk")  # the talking base loop (falls back to the idle loop)
     if path is None:
-        raise EngineError(f"avatar '{avatar_id}' has no idle video")
+        raise EngineError(f"avatar '{avatar_id}' has no video")
     return await app.state.engines.avatar.prepare(avatar_id, resolve_path(path),
                                                   resolve_path(lib.root / avatar_id / ".musetalk"))
 
@@ -250,8 +315,14 @@ async def meeting_ws(ws: WebSocket):
     session = MeetingSession(ws)
     try:
         while True:
+            raw = await ws.receive()
+            if raw["type"] == "websocket.disconnect":
+                break
+            if raw.get("bytes") is not None:
+                await session.audio_in(raw["bytes"])
+                continue
             try:
-                msg = await ws.receive_json()
+                msg = json.loads(raw.get("text") or "")
             except ValueError:
                 await session.error("messages must be JSON")
                 continue

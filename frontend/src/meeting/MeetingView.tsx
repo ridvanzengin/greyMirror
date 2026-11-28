@@ -3,7 +3,7 @@ import type { MeetingParticipant, TranscriptEntry } from "../api/types";
 import { AvatarPlayer } from "../avatar/AvatarPlayer";
 import { Face, useNow } from "../ui/common";
 import {
-  ChatIcon, MicOffIcon, PeopleIcon, PhoneOffIcon, SendIcon, SpeakerIcon, SpeakerOffIcon, StopIcon,
+  ChatIcon, MicIcon, MicOffIcon, PeopleIcon, PhoneOffIcon, SendIcon, SpeakerIcon, SpeakerOffIcon, StopIcon,
 } from "../ui/icons";
 import type { MeetingApi } from "./useMeeting";
 
@@ -36,10 +36,10 @@ export function MeetingView({ meeting, title, onLeave }: { meeting: MeetingApi; 
           ))}
           {meeting.status === "connecting" && <div className="tile tile-placeholder"><p className="muted">Connecting…</p></div>}
         </div>
-        <div className="self-tile" aria-label="You (camera off)">
+        <div className={`self-tile ${meeting.userSpeaking ? "self-speaking" : ""}`} aria-label="You (camera off)">
           <Face name="You" avatarId={null} size={44} />
-          <span>You</span>
-          <MicOffIcon width={16} height={16} />
+          <span>{meeting.userSpeaking ? "Listening…" : meeting.transcribing ? "Got it…" : "You"}</span>
+          {meeting.micOn ? <MicIcon width={16} height={16} /> : <MicOffIcon width={16} height={16} />}
         </div>
         {caption && (
           <div className="caption" aria-live="polite">
@@ -65,8 +65,10 @@ export function MeetingView({ meeting, title, onLeave }: { meeting: MeetingApi; 
 
       <footer className="controls" aria-label="Meeting controls">
         <div className="controls-group">
-          <button className="ctrl" disabled title="Voice input arrives in the next step">
-            <MicOffIcon /><span>Mic</span>
+          <button className={`ctrl ${meeting.micOn ? "ctrl-on" : "ctrl-off"}`} aria-pressed={meeting.micOn}
+            disabled={meeting.status !== "live"} onClick={() => void meeting.toggleMic()}
+            title={meeting.micOn ? "Mute microphone" : "Turn on microphone"}>
+            {meeting.micOn ? <MicIcon /> : <MicOffIcon />}<span>{meeting.micOn ? "Mute" : "Unmute"}</span>
           </button>
           <button className={`ctrl ${meeting.speakerMuted ? "ctrl-off" : ""}`} aria-pressed={meeting.speakerMuted}
             onClick={() => meeting.setSpeakerMuted(!meeting.speakerMuted)}>
@@ -180,7 +182,10 @@ function formatElapsed(ms: number): string {
 function statusText(m: MeetingApi): string {
   switch (m.status) {
     case "connecting": return "Connecting…";
-    case "live": return m.thinking ? "Thinking…" : "Connected";
+    case "live":
+      if (m.userSpeaking) return "Listening…";
+      if (m.transcribing) return "Transcribing…";
+      return m.thinking ? "Thinking…" : m.micOn ? "Connected · mic on" : "Connected";
     case "ended": return "Meeting ended";
     case "error": return "Connection problem";
     default: return "";

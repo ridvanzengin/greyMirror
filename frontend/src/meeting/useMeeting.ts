@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientMessage, MeetingAvatar, MeetingParticipant, TranscriptEntry } from "../api/types";
 import { AudioScheduler } from "../media/audioScheduler";
 import { FrameBuffer } from "../media/frameBuffer";
+import { MicCapture } from "../media/micCapture";
 import { MessageAssembler } from "./protocol";
 
 export type MeetingStatus = "idle" | "connecting" | "live" | "ended" | "error";
@@ -25,6 +26,12 @@ export interface MeetingApi {
   thinking: string | null;
   speakerMuted: boolean;
   setSpeakerMuted: (muted: boolean) => void;
+  micOn: boolean;
+  toggleMic: () => Promise<void>;
+  /** The backend hears the user talking (voice activity detected). */
+  userSpeaking: boolean;
+  /** The user's last utterance is being transcribed. */
+  transcribing: boolean;
   start: (personaId: string) => Promise<void>;
   send: (text: string) => void;
   interrupt: () => void;
@@ -51,6 +58,10 @@ export function useMeeting(): MeetingApi {
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [thinking, setThinking] = useState<string | null>(null);
   const [speakerMuted, setSpeakerMutedState] = useState(false);
+  const [micOn, setMicOn] = useState(false);
+  const [userSpeaking, setUserSpeaking] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const mic = useRef<MicCapture | null>(null);
 
   // Media state is mutated at frame rate, so it lives in refs, not React state.
   const ws = useRef<WebSocket | null>(null);
@@ -61,6 +72,14 @@ export function useMeeting(): MeetingApi {
   const cancelledTurns = useRef(new Set<string>());
   const names = useRef(new Map<string, string>());
   const talkFps = useRef(new Map<string, number>());
+  // Sentences get increasing order numbers so a newer sentence's frames win over an older one's tail.
+  const sentenceOrder = useRef(new Map<string, number>());
+  const orderOf = (turn: string, seq: number) => {
+    const key = `${turn}:${seq}`;
+    let o = sentenceOrder.current.get(key);
+    if (o === undefined) sentenceOrder.current.set(key, (o = sentenceOrder.current.size));
+    return o;
+  };
 
   const frames = useCallback((pid: string) => {
     let fb = buffers.current.get(pid);
@@ -92,6 +111,11 @@ export function useMeeting(): MeetingApi {
   }, []);
 
   const cleanup = useCallback(() => {
+    mic.current?.stop();
+    mic.current = null;
+    setMicOn(false);
+    setUserSpeaking(false);
+    setTranscribing(false);
     ws.current?.close();
     ws.current = null;
     audio.current?.close();
@@ -101,6 +125,7 @@ export function useMeeting(): MeetingApi {
     captions.current = [];
     turnSpeaker.current.clear();
     cancelledTurns.current.clear();
+    sentenceOrder.current.clear();
   }, []);
 
   useEffect(() => cleanup, [cleanup]);
@@ -152,6 +177,7 @@ export function useMeeting(): MeetingApi {
             break;
           case "transcript":
             setTranscript((t) => [...t, msg.entry]);
+            if (msg.entry.speaker_id === "user") setTranscribing(false);
             break;
           case "reply_started":
             turnSpeaker.current.set(msg.turn_id, msg.speaker_id);
@@ -172,15 +198,23 @@ export function useMeeting(): MeetingApi {
             const pid = turnSpeaker.current.get(msg.turn_id);
             if (!pid) break;
             const turn = msg.turn_id;
+            const order = orderOf(turn, msg.seq);
             createImageBitmap(new Blob([incoming.data], { type: "image/jpeg" })).then((bmp) => {
               if (cancelledTurns.current.has(turn)) bmp.close();
-              else frames(pid).push(msg.at, bmp);
+              else frames(pid).push(msg.at, bmp, order);
             });
             break;
           }
           case "reply_done":
             if (msg.interrupted) stopLocal();
             setThinking(null);
+            break;
+          case "user_speaking":
+            setUserSpeaking(msg.speaking);
+            setTranscribing(Boolean(msg.transcribing));
+            break;
+          case "barge_in":
+            stopLocal(); // the user talked over the character
             break;
           case "error":
             setError(msg.message);
@@ -220,6 +254,32 @@ export function useMeeting(): MeetingApi {
     }
   }, [cleanup, sendMsg, stopLocal]);
 
+  const toggleMic = useCallback(async () => {
+    if (mic.current) {
+      mic.current.stop();
+      mic.current = null;
+      setMicOn(false);
+      setUserSpeaking(false);
+      sendMsg({ type: "mic", on: false });
+      return;
+    }
+    const capture = new MicCapture();
+    try {
+      await capture.start((pcm) => {
+        if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(pcm);
+      });
+    } catch (e) {
+      capture.stop();
+      setError(e instanceof DOMException && e.name === "NotAllowedError"
+        ? "Microphone access was blocked. Allow it in the browser's site settings."
+        : `Could not start the microphone: ${e}`);
+      return;
+    }
+    mic.current = capture;
+    setMicOn(true);
+    sendMsg({ type: "mic", on: true });
+  }, [sendMsg]);
+
   const setSpeakerMuted = useCallback((muted: boolean) => {
     setSpeakerMutedState(muted);
     audio.current?.setMuted(muted);
@@ -237,6 +297,7 @@ export function useMeeting(): MeetingApi {
 
   return {
     status, error, meetingId, epochMs, participants, transcript, thinking, speakerMuted, setSpeakerMuted,
+    micOn, toggleMic, userSpeaking, transcribing,
     start, send, interrupt, end, dismissError: () => setError(null), frames, captionAt, speakingAt,
   };
 }

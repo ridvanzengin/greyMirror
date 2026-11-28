@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 # Engine implementations are optional so a machine only installs what its config uses.
 kokoro = ["kokoro>=0.9", "torch>=2.4"]
+vad = ["silero-vad>=6", "torch>=2.4"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]

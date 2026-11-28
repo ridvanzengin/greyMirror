@@ -51,6 +51,21 @@ class FakeTTS(TTSEngine):
         return AudioClip(np.full(2400, 0.5, np.float32), 24000)  # 100 ms
 
 
+class FakeSTT:
+    def __init__(self, text="What do you design?"):
+        self.text, self.heard = text, []
+
+    async def transcribe(self, audio, language=None):
+        self.heard.append(audio.duration_s)
+        return self.text
+
+
+def mic_audio(pattern: str) -> bytes:
+    """'s' = 100 ms of loud audio, '.' = 100 ms of silence, as 16 kHz PCM s16le."""
+    chunks = [np.full(1600, 8000 if c == "s" else 0, "<i2") for c in pattern]
+    return np.concatenate(chunks).tobytes()
+
+
 class FakeAvatar(AvatarEngine):
     name = "avatar.fake"
 
@@ -146,8 +161,10 @@ def app(tmp_path):
     app.state.persona_id = persona.id
     app.state.personas = store
     app.state.transcripts = TranscriptStore(tmp_path / "transcripts")
-    app.state.engines = SimpleNamespace(llm=FakeLLM(REPLY), tts=FakeTTS(), avatar=None,
+    app.state.engines = SimpleNamespace(llm=FakeLLM(REPLY), tts=FakeTTS(), avatar=None, stt=FakeSTT(),
                                         ready=lambda e: e is not None)
+    # VAD stand-in: loud windows are speech
+    app.state.vad_factory = lambda: (lambda w: 1.0 if np.abs(w).mean() > 0.1 else 0.0)
     return app
 
 
@@ -300,8 +317,63 @@ def test_ws_streams_video_frames_after_their_header(app, tmp_path):
         ws.send_json({"type": "user_text", "text": "Hello"})
         msgs = read_until(ws, "reply_done")
         frames = [i for i, m in enumerate(msgs) if m["type"] == "video_frame"]
-        assert len(frames) == 3 * 2
+        av_cfg = app.state.config.avatar
+        assert len(frames) == 3 * int((0.1 + av_cfg.tail_ms / 1000) * av_cfg.fps)  # 100 ms speech + tail
         for i in frames:
             assert msgs[i + 1]["type"] == "binary" and len(msgs[i + 1]["bytes"]) == msgs[i]["bytes"]
         audio = [m for m in msgs if m["type"] == "audio"]
         assert all("start_at" in a and a["duration_ms"] == 100 for a in audio)
+
+
+async def test_each_sentence_renders_a_silent_tail():
+    p = participant()
+    p.history.append(ChatMessage("user", "Hello"))
+    events, cb = collector()
+    av = FakeAvatar()
+    track = AvatarTrack(av, av.info, fps=25, lead_ms=0, tail_ms=200)
+    await Reply(p, FakeLLM(["Just one sentence here."]), FakeTTS(), cb, avatar=track).run()
+    frames = [e for e in events if e[0] == "frame"]
+    assert len(frames) == int((0.1 + 0.2) * 25)  # 100 ms of speech + 200 ms tail
+    sent = [e for e in events if e[0] == "sentence"][0]
+    assert frames[-1][3] > sent[3] + sent[4] * 1000  # tail frames run past the audio
+
+
+# ---------------------------------------------------------------- microphone
+def test_ws_microphone_turn_becomes_a_reply(app):
+    with TestClient(app).websocket_connect("/ws/meeting") as ws:
+        ws.send_json({"type": "start", "persona_id": app.state.persona_id})
+        ws.receive_json()
+        ws.send_json({"type": "mic", "on": True})
+        ws.send_bytes(mic_audio("...sssssss........"))   # 0.7 s of speech, then 0.8 s silence
+        msgs = read_until(ws, "reply_done")
+        speaking = [m for m in msgs if m["type"] == "user_speaking"]
+        assert speaking[0]["speaking"] is True and speaking[1] == {"type": "user_speaking", "speaking": False,
+                                                                     "transcribing": True}
+        user = [m for m in msgs if m["type"] == "transcript"][0]["entry"]
+        assert user["speaker_id"] == "user" and user["text"] == "What do you design?"
+        assert 0.7 <= app.state.engines.stt.heard[0] <= 1.6  # utterance incl. pre-roll and trailing pause
+
+
+def test_ws_talking_over_the_character_barges_in(app):
+    app.state.engines.llm = FakeLLM(["A long first sentence for you. ", "and then ", "more ", "words."], delay=0.3)
+    with TestClient(app).websocket_connect("/ws/meeting") as ws:
+        ws.send_json({"type": "start", "persona_id": app.state.persona_id})
+        ws.receive_json()
+        ws.send_json({"type": "mic", "on": True})
+        ws.send_json({"type": "user_text", "text": "Tell me a story"})
+        read_until(ws, "audio")
+        ws.send_bytes(mic_audio("ssssss"))  # 600 ms of speech while the character talks
+        msgs = read_until(ws, "barge_in")
+        done = [m for m in msgs if m["type"] == "reply_done"]
+        assert done and done[0]["interrupted"] is True
+
+
+def test_ws_whisper_noise_is_ignored(app):
+    app.state.engines.stt = FakeSTT("[BLANK_AUDIO]")
+    with TestClient(app).websocket_connect("/ws/meeting") as ws:
+        ws.send_json({"type": "start", "persona_id": app.state.persona_id})
+        ws.receive_json()
+        ws.send_json({"type": "mic", "on": True})
+        ws.send_bytes(mic_audio("sssss........"))
+        msgs = [ws.receive_json() for _ in range(3)]
+        assert msgs[-1] == {"type": "user_speaking", "speaking": False, "transcribing": False}
