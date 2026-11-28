@@ -40,14 +40,34 @@ tts:
   default_voice: af_heart
   sample_rate: 24000
 
-avatar:
-  provider: musetalk   # or "none" for voice-only
-  python: vendor/MuseTalk/.venv/bin/python
-  musetalk_dir: vendor/MuseTalk
-  unet_coreml: vendor/MuseTalk/models/musetalkV15/unet_b4.mlpackage
-  unet_compute_units: CPU_AND_NE   # Neural Engine; keeps the GPU for the LLM and TAESD
-  fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
-                                   # 20 keeps headroom (the idle loop still plays at its own 25 fps)
-  jpeg_quality: 85
-  lead_ms: 600                     # head start for rendering before each sentence plays
-  tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally
+# Which avatar engine to use: a name from avatar_engines below.
+# Override without editing this file: GREYMIRROR_AVATAR=ampixa (or `make dev AVATAR=ampixa`).
+avatar: musetalk
+
+avatar_engines:
+  musetalk:                          # lips only, over the avatar's pre-rendered talking loop (default)
+    provider: musetalk
+    python: vendor/MuseTalk/.venv/bin/python
+    musetalk_dir: vendor/MuseTalk
+    unet_coreml: vendor/MuseTalk/models/musetalkV15/unet_b4.mlpackage
+    unet_compute_units: CPU_AND_NE   # Neural Engine; keeps the GPU for the LLM and TAESD
+    fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
+                                     # 20 keeps headroom (the idle loop still plays at its own 25 fps)
+    jpeg_quality: 85
+    lead_ms: 600                     # head start for rendering before each sentence plays
+    tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally
+
+  ampixa:                            # EXPERIMENTAL whole face: lips, expression, head motion, gestures
+    provider: ampixa
+    python: vendor/ampixa/.venv/bin/python
+    renderer: realtime
+    emotion:                         # empty, or: happy, neutral, sad, surprise, angry, fear, disgust, contempt
+    head_motion: 1.0                 # 0 = still head, 1.5 = livelier
+    gestures: true                   # nods / tilts following the speech rhythm
+    fps: 20
+    jpeg_quality: 85
+    lead_ms: 1000                    # Ampixa computes a whole sentence's motion before the first frame
+    tail_ms: 300
+
+  none:                              # voice only
+    provider: none

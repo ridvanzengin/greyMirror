@@ -1,5 +1,10 @@
 .PHONY: dev open check setup test test-backend test-frontend
 
+# Pick the avatar engine: make dev AVATAR=ampixa  (names from backend/config/models.yaml)
+ifdef AVATAR
+export GREYMIRROR_AVATAR := $(AVATAR)
+endif
+
 dev:            ## start Ollama (if needed), backend and frontend; Ctrl-C stops everything
 	@scripts/dev.sh
 

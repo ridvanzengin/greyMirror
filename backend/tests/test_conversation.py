@@ -75,7 +75,7 @@ class FakeAvatar(AvatarEngine):
 
     async def status(self): ...
 
-    async def prepare(self, avatar_id, idle_video, cache_dir):
+    async def prepare(self, avatar_id, assets, cache_dir):
         return self.info
 
     def prepared(self, avatar_id):

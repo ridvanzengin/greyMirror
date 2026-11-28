@@ -94,6 +94,14 @@ class AvatarInfo:
 
 
 @dataclass
+class AvatarAssets:
+    """Files of one avatar (see app/avatars.py)."""
+    idle_video: Path
+    talk_video: Path | None = None
+    portrait: Path | None = None
+
+
+@dataclass
 class AvatarFrame:
     index: int        # frame number within the rendered clip (0 = first frame of the audio)
     idle_index: int   # idle-loop frame this one was rendered over (head pose / background)
@@ -108,8 +116,9 @@ class AvatarEngine(Engine):
     """
 
     @abc.abstractmethod
-    async def prepare(self, avatar_id: str, idle_video: Path, cache_dir: Path) -> AvatarInfo:
-        """Analyse the idle video once (cached on disk); must be called before render()."""
+    async def prepare(self, avatar_id: str, assets: AvatarAssets, cache_dir: Path) -> AvatarInfo:
+        """Get the avatar ready to render (may be slow the first time; cached on disk).
+        Must be called before render(). The returned info describes the idle loop the client plays."""
 
     @abc.abstractmethod
     def render(self, avatar_id: str, audio: AudioClip, start_index: int,

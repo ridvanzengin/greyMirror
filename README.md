@@ -19,6 +19,7 @@ make dev        # checks prerequisites, installs missing dependencies, starts Ol
 make open       # same, and opens the browser
 make check      # only check prerequisites
 make test       # backend and frontend tests
+make dev AVATAR=ampixa   # try the experimental whole-face avatar engine (see backend/README.md)
 ```
 
 First time on a new machine, follow the prerequisites in [backend/README.md](backend/README.md)

@@ -47,6 +47,27 @@ curl -L https://download.pytorch.org/models/resnet18-5c106cde.pth -o models/face
 .venv/bin/python ../../experiments/avatar_musetalk/coreml_unet.py 4
 ```
 
+### Avatar engines
+
+`config/models.yaml` defines several engines under `avatar_engines`; `avatar:` picks one, and
+`GREYMIRROR_AVATAR=<name>` (or `make dev AVATAR=<name>`) overrides it:
+
+| Name | What moves | Notes |
+|---|---|---|
+| `musetalk` (default) | lips, over the avatar's pre-rendered talking loop | setup below |
+| `ampixa` (experimental) | whole face: lips, expression, head motion, speech-rhythm gestures, optional emotion | [Ampixa/talkinghead](https://github.com/Ampixa/talkinghead), Apache-2.0; animates the portrait |
+| `none` | nothing (voice only) | |
+
+Ampixa setup (from the repo root; weights, ~170 MB, download on first use):
+
+```bash
+git clone --depth 1 https://github.com/Ampixa/talkinghead vendor/ampixa/src
+cd vendor/ampixa && uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python ./src
+```
+
+Known Ampixa limitation: it animates from the still portrait with its own head motion, so the
+crossfade back to the idle loop can briefly show a double image when the poses differ.
+
 Avatar assets (`data/avatars/<id>/`) are a portrait plus two loops of equal length made with
 `experiments/avatar_source/make_loops.py`: `idle.mp4` (listening: sway, blinks, small nods)
 and `speaking.mp4` (adds talking gestures: nods, eyebrow raises, glances). Set
