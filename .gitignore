@@ -1,0 +1,10 @@
+*.pyc
+.DS_Store
+.venv/
+__pycache__/
+experiments/**/out/
+experiments/**/voices/
+models/
+node_modules/
+vendor/
+experiments/**/*.wav
