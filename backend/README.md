@@ -47,6 +47,11 @@ curl -L https://download.pytorch.org/models/resnet18-5c106cde.pth -o models/face
 .venv/bin/python ../../experiments/avatar_musetalk/coreml_unet.py 4
 ```
 
+Avatar assets (`data/avatars/<id>/`) are a portrait plus two loops of equal length made with
+`experiments/avatar_source/make_loops.py`: `idle.mp4` (listening: sway, blinks, small nods)
+and `speaking.mp4` (adds talking gestures: nods, eyebrow raises, glances). Set
+`"talk_video": "speaking.mp4"` in `avatar.json`; MuseTalk renders the lips over that loop.
+
 Avatars must be **prepared** once: the worker analyses the idle video (~90 s for 250 frames)
 and caches the result in `data/avatars/<id>/.musetalk/`. The backend does this in the background
 at startup; later starts load the cache in a few seconds. Set `avatar.provider: none` in
@@ -60,7 +65,7 @@ before its first sentence plays so the first frames are ready in time.
 
 ```bash
 cd backend
-uv sync --extra kokoro
+uv sync --extra kokoro --extra vad
 uv run uvicorn app.main:app --port 8000
 curl localhost:8000/api/health        # status of every engine
 ```

@@ -87,7 +87,7 @@ def list_avatars(request: Request) -> list[Avatar]:
 
 @router.get("/avatars/{avatar_id}/{kind}")
 def avatar_file(avatar_id: str, kind: str, request: Request) -> FileResponse:
-    if kind not in ("portrait", "idle"):
+    if kind not in ("portrait", "idle", "talk"):
         raise HTTPException(404)
     path = _avatars(request).file(avatar_id, kind)
     if path is None:

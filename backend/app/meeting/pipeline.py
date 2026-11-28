@@ -19,6 +19,8 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from ..engines.base import (AudioClip, AvatarEngine, AvatarFrame, AvatarInfo, ChatMessage, EngineError,
                             LLMEngine, TTSEngine)
 from ..text import SentenceSplitter, clean_for_speech
@@ -47,6 +49,7 @@ class AvatarTrack:
     info: AvatarInfo
     fps: float
     lead_ms: int
+    tail_ms: int = 0
 
     def idle_index(self, at_ms: float, epoch_ms: float) -> int:
         return int((at_ms - epoch_ms) / 1000 * self.info.fps) % self.info.frames
@@ -158,10 +161,14 @@ class Reply:
     async def _stream_frames(self, seq: int, clip: AudioClip, start_at: float, mark) -> None:
         av = self.avatar
         start_index = av.idle_index(start_at, self.timeline.epoch_ms)
+        # Render a little silence after the sentence: MuseTalk then closes the mouth itself. If the
+        # next sentence follows immediately, the client prefers its frames over this tail.
+        tail = np.zeros(int(clip.sample_rate * av.tail_ms / 1000), np.float32)
+        render_clip = AudioClip(np.concatenate([clip.samples, tail]), clip.sample_rate)
         late = 0
         try:
             async with contextlib.aclosing(
-                    av.engine.render(av.info.avatar_id, clip, start_index, av.fps)) as frames:
+                    av.engine.render(av.info.avatar_id, render_clip, start_index, av.fps)) as frames:
                 async for f in frames:
                     at = start_at + f.index * 1000 / av.fps
                     if f.index == 0:

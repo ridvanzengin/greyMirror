@@ -67,6 +67,8 @@ class MuseTalkConfig(BaseModel):
     fps: float = 25
     jpeg_quality: int = Field(85, ge=30, le=100)
     lead_ms: int = Field(500, ge=0, description="Head start given to rendering before a sentence plays")
+    tail_ms: int = Field(300, ge=0, le=2000, description="Silence rendered after each sentence so the "
+                         "mouth closes naturally instead of snapping shut")
     startup_timeout_s: float = 120
 
 
@@ -75,8 +77,20 @@ class ConversationConfig(BaseModel):
     max_reply_sentences: int = Field(5, ge=1, le=50)
 
 
+class ListeningConfig(BaseModel):
+    """Microphone turn detection (see app/meeting/listener.py)."""
+    threshold: float = Field(0.5, ge=0, le=1)
+    busy_threshold: float = Field(0.75, ge=0, le=1)
+    min_speech_ms: int = 200
+    end_silence_ms: int = 600
+    pre_roll_ms: int = 300
+    barge_in_ms: int = 400
+    max_utterance_s: float = 30
+
+
 class AppConfig(BaseModel):
     conversation: ConversationConfig = ConversationConfig()
+    listening: ListeningConfig = ListeningConfig()
     llm: OllamaConfig
     stt: WhisperCppConfig
     tts: KokoroConfig

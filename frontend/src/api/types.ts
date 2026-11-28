@@ -91,6 +91,8 @@ export type ServerMessage =
     }
   | { type: "video_frame"; turn_id: string; seq: number; i: number; at: number; idle_index: number; bytes: number }
   | { type: "reply_done"; turn_id: string; interrupted: boolean }
+  | { type: "user_speaking"; speaking: boolean; transcribing?: boolean }
+  | { type: "barge_in" }
   | { type: "error"; message: string }
   | { type: "meeting_ended"; meeting_id: string };
 
@@ -100,5 +102,6 @@ export type BinaryMessage = Extract<ServerMessage, { type: "audio" } | { type: "
 export type ClientMessage =
   | { type: "start"; persona_id: string }
   | { type: "user_text"; text: string }
+  | { type: "mic"; on: boolean }
   | { type: "interrupt" }
   | { type: "end" };
