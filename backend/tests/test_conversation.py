@@ -70,7 +70,7 @@ class FakeAvatar(AvatarEngine):
     name = "avatar.fake"
 
     def __init__(self, fail=False):
-        self.fail, self.renders = fail, []
+        self.fail, self.renders, self.gestures = fail, [], []
         self.info = AvatarInfo("maya", frames=250, fps=25, width=64, height=36)
 
     async def status(self): ...
@@ -81,8 +81,9 @@ class FakeAvatar(AvatarEngine):
     def prepared(self, avatar_id):
         return self.info
 
-    async def render(self, avatar_id, audio, start_index, fps):
+    async def render(self, avatar_id, audio, start_index, fps, gestures=None):
         self.renders.append(start_index)
+        self.gestures.append(gestures)
         if self.fail:
             raise EngineError("renderer crashed")
         for i in range(int(audio.duration_s * fps)):
@@ -377,3 +378,35 @@ def test_ws_whisper_noise_is_ignored(app):
         ws.send_bytes(mic_audio("sssss........"))
         msgs = [ws.receive_json() for _ in range(3)]
         assert msgs[-1] == {"type": "user_speaking", "speaking": False, "transcribing": False}
+
+
+async def test_gesture_plan_is_sent_when_the_avatar_has_a_library():
+    p = participant()
+    p.history.append(ChatMessage("user", "Hello"))
+    events, cb = collector()
+    av = FakeAvatar()
+    av.info = AvatarInfo("maya", frames=250, fps=25, width=64, height=36,
+                         gestures={"nod": {"frames": 15, "peak": 7}, "brow": {"frames": 20, "peak": 10}})
+
+    class LoudTTS(FakeTTS):  # 4 s of quiet audio with two loud syllables
+        async def synthesize(self, text, voice=None):
+            x = np.random.default_rng(0).standard_normal(96000).astype(np.float32) * 0.02
+            for t in (0.5, 2.6):
+                x[int(t * 24000):int((t + 0.12) * 24000)] *= 10
+            return AudioClip(x, 24000)
+
+    await Reply(p, FakeLLM(["One sentence only."]), LoudTTS(), cb, avatar=AvatarTrack(av, av.info, 25, 0)).run()
+    plan = av.gestures[0]
+    assert plan and all(name in ("nod", "brow") for _, name in plan)
+    peaks = sorted(s0 + av.info.gestures[name]["peak"] for s0, name in plan)
+    assert len(plan) == 2  # 0.6 gestures per second at most
+    assert abs(peaks[0] / 25 - 0.5) < 0.15 and abs(peaks[-1] / 25 - 2.6) < 0.15
+
+
+async def test_no_gesture_plan_without_a_library():
+    p = participant()
+    p.history.append(ChatMessage("user", "Hello"))
+    events, cb = collector()
+    av = FakeAvatar()
+    await Reply(p, FakeLLM(["One sentence only."]), FakeTTS(), cb, avatar=AvatarTrack(av, av.info, 25, 0)).run()
+    assert av.gestures == [None]

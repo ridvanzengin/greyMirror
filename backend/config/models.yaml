@@ -54,7 +54,7 @@ avatar_engines:
     fps: 20                          # talking-frame rate; the renderer does ~24 fps under load, so
                                      # 20 keeps headroom (the idle loop still plays at its own 25 fps)
     jpeg_quality: 85
-    lead_ms: 600                     # head start for rendering before each sentence plays
+    lead_ms: 700                     # head start for rendering before each sentence plays
     tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally
 
   ampixa:                            # EXPERIMENTAL whole face: lips, expression, head motion, gestures

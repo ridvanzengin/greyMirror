@@ -24,6 +24,7 @@ import numpy as np
 from ..engines.base import (AudioClip, AvatarEngine, AvatarFrame, AvatarInfo, ChatMessage, EngineError,
                             LLMEngine, TTSEngine)
 from ..text import SentenceSplitter, clean_for_speech
+from .gestures import Clip, plan_gestures
 from .meeting import Participant
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ class AvatarTrack:
     fps: float
     lead_ms: int
     tail_ms: int = 0
+    base_blinks: set[int] = field(default_factory=set)  # talking-loop frames with a blink in progress
 
     def idle_index(self, at_ms: float, epoch_ms: float) -> int:
         return int((at_ms - epoch_ms) / 1000 * self.info.fps) % self.info.frames
@@ -165,10 +167,11 @@ class Reply:
         # next sentence follows immediately, the client prefers its frames over this tail.
         tail = np.zeros(int(clip.sample_rate * av.tail_ms / 1000), np.float32)
         render_clip = AudioClip(np.concatenate([clip.samples, tail]), clip.sample_rate)
+        gestures = self._plan_gestures(render_clip, start_index, seq)
         late = 0
         try:
             async with contextlib.aclosing(
-                    av.engine.render(av.info.avatar_id, render_clip, start_index, av.fps)) as frames:
+                    av.engine.render(av.info.avatar_id, render_clip, start_index, av.fps, gestures)) as frames:
                 async for f in frames:
                     at = start_at + f.index * 1000 / av.fps
                     if f.index == 0:
@@ -180,3 +183,19 @@ class Reply:
             log.warning("avatar rendering failed for turn %s sentence %d: %s", self.turn_id, seq, e)
         if late:
             log.info("turn %s sentence %d: %d frames arrived after their play time", self.turn_id, seq, late)
+
+    def _plan_gestures(self, clip: AudioClip, start_index: int, seq: int) -> list[tuple[int, str]] | None:
+        """Gesture clips timed to this sentence's stressed syllables (None if the avatar has none)."""
+        av = self.avatar
+        if not av.info.gestures:
+            return None
+        fps = av.info.fps
+        total = int(clip.duration_s * fps)
+        blocked = {f for f in range(total) if (start_index + f) % av.info.frames in av.base_blinks}
+        clips = {k: Clip(k, int(v["frames"]), int(v["peak"])) for k, v in av.info.gestures.items()}
+        plan = plan_gestures(clip.samples, clip.sample_rate, clips, total, fps=fps,
+                             seed=hash((self.turn_id, seq)) & 0xFFFF, blocked=blocked)
+        if plan:
+            log.info("turn %s sentence %d gestures: %s", self.turn_id, seq,
+                     ", ".join(f"{g.name}@{(g.start + clips[g.name].peak) / fps:.2f}s" for g in plan))
+        return [(g.start, g.name) for g in plan]

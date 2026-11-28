@@ -127,7 +127,8 @@ class WorkerAvatar(AvatarEngine):
         if op == "ready":
             self._ready.set()
         elif op == "prepared":
-            info = AvatarInfo(h["avatar_id"], h["frames"], h["fps"], h["width"], h["height"])
+            info = AvatarInfo(h["avatar_id"], h["frames"], h["fps"], h["width"], h["height"],
+                              gestures=h.get("gestures") or {})
             self._prepared[info.avatar_id] = info
             if fut := self._preparing.pop(info.avatar_id, None):
                 fut.set_result(info)
@@ -167,15 +168,17 @@ class WorkerAvatar(AvatarEngine):
     def prepared(self, avatar_id: str) -> AvatarInfo | None:
         return self._prepared.get(avatar_id)
 
-    async def render(self, avatar_id: str, audio: AudioClip, start_index: int,
-                     fps: float) -> AsyncIterator[AvatarFrame]:
+    async def render(self, avatar_id: str, audio: AudioClip, start_index: int, fps: float,
+                     gestures: list[tuple[int, str]] | None = None) -> AsyncIterator[AvatarFrame]:
         rid = uuid.uuid4().hex[:8]
         q: asyncio.Queue = asyncio.Queue()
         self._renders[rid] = q
         finished = False
         try:
-            await self._send({"op": "render", "id": rid, "avatar_id": avatar_id,
-                              "start_index": start_index, "fps": fps}, _to_16k_f32(audio).tobytes())
+            req = {"op": "render", "id": rid, "avatar_id": avatar_id, "start_index": start_index, "fps": fps}
+            if gestures:
+                req["gestures"] = [[int(s0), name] for s0, name in gestures]
+            await self._send(req, _to_16k_f32(audio).tobytes())
             while True:
                 item = await q.get()
                 if item is _END:

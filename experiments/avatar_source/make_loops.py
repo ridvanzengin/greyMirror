@@ -2,7 +2,10 @@
 
   idle      listening / idle: subtle head sway, breathing, blinks, an occasional small nod
   speaking  the same base motion plus talking gestures (emphasis nods, eyebrow raises, a glance
-            aside, head tilts). MuseTalk renders the lips over this loop while the avatar talks.
+            aside, head tilts) on a fixed schedule (used when no gesture library exists).
+  still     the neutral pose, blinks only: the talking base for speech-timed gestures
+  gestures  a library of short clips (nods, eyebrow raises, tilts, glances) that start and end at
+            the still pose, plus gestures.json; the backend splices them in at stressed words
 
 Both loops share the base motion (same seed) and have the same length, so the player can
 crossfade between them at any frame without a visible jump.
@@ -15,6 +18,7 @@ Run from vendor/LivePortrait:
       --image ../../experiments/avatar_source/out/portrait_42_seed_42.png --out-dir ../../data/avatars/maya
 """
 import argparse
+import json
 import math
 import os
 import subprocess
@@ -43,7 +47,7 @@ p.add_argument("--fps", type=int, default=25)
 p.add_argument("--sway", type=float, default=1.0, help="head-motion amplitude multiplier")
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--out-dir", required=True)
-p.add_argument("--styles", default="idle,speaking")
+p.add_argument("--styles", default="idle,still,gestures")
 args = p.parse_args()
 os.makedirs(args.out_dir, exist_ok=True)
 out_path = os.path.join(args.out_dir, "idle.mp4")  # used by EYE_TEST
@@ -183,28 +187,61 @@ def expression(brow: float, gaze_x: float, gaze_y: float) -> torch.Tensor:
     return d
 
 
-# ---------------------------------------------------------------- render
+# ---------------------------------------------------------------- talking base + gesture library
+# The still base holds the neutral pose (blinks only). Every gesture clip starts and ends exactly at
+# that pose, so the runtime can splice clips into the base at any frame, timed to the speech.
+GESTURE_CLIPS = {  # name: (width s, tracks as {track: amplitude}, extra bumps [(offset s, track, amp)])
+    "nod_small": (0.5, {"pitch": 1.8}, []),
+    "nod": (0.6, {"pitch": 2.8}, []),
+    "double_nod": (0.4, {"pitch": 1.6}, [(0.35, "pitch", 1.4)]),
+    "brow": (0.8, {"brow": 15}, []),
+    "brow_nod": (0.7, {"brow": 14, "pitch": 2.0}, []),
+    "tilt_left": (1.0, {"roll": -2.0}, []),
+    "tilt_right": (1.0, {"roll": 2.0}, []),
+    "glance_left": (1.0, {"gaze_x": -9, "gaze_y": 3, "yaw": -1.5}, []),
+    "glance_right": (1.0, {"gaze_x": 9, "gaze_y": 3, "yaw": 1.5}, []),
+}
+TRACKS = ("pitch", "yaw", "roll", "brow", "gaze_x", "gaze_y")
+
+
+def still_tracks():
+    z = np.zeros(N)
+    return {**{k: z.copy() for k in TRACKS}, "base_pitch": z, "base_yaw": z, "base_roll": z, "breath": z, "blink": blink}
+
+
+def gesture_clip(width, amps, extra):
+    """Frames from neutral to neutral: a raised-cosine bump per track, padded by one frame each side."""
+    peak = width / 2 + 1 / args.fps
+    last = max([peak + width / 2] + [peak + o + width / 2 for o, _, _ in extra])
+    n = int(round((last + 1 / args.fps) * args.fps)) + 1
+    tr = {k: np.zeros(n) for k in TRACKS}
+    for k, a in amps.items():
+        tr[k] += a * bump(n, peak, width)
+    for o, k, a in extra:
+        tr[k] += a * bump(n, peak + o, width)
+    z = np.zeros(n)
+    tr.update(base_pitch=z, base_yaw=z, base_roll=z, breath=z, blink=z)
+    return tr, int(round(peak * args.fps))
+
+
 x_c_s, exp_s, t_s, sc_s = info["kp"], info["exp"], info["t"].clone(), info["scale"]
 t_s[..., 2] = 0
 
 
-def render(style: str) -> str:
-    g = gestures(style)
+def render_tracks(tr, path):
+    n = len(tr["pitch"])
     frames = []
-    t0 = time.time()
     with torch.no_grad():
-        for i in range(N):
-            R = get_rotation_matrix(info["pitch"] + pitch[i] + g["pitch"][i], info["yaw"] + yaw[i] + g["yaw"][i],
-                                    info["roll"] + roll[i] + g["roll"][i])
-            exp = exp_s + expression(g["brow"][i], g["gaze_x"][i], g["gaze_y"][i])
-            x_d = sc_s * (1 + breath[i]) * (x_c_s @ R + exp) + t_s
-            x_d = x_d + (eyes_delta(eye_open * (1 - blink[i])) - delta_open)
+        for i in range(n):
+            R = get_rotation_matrix(info["pitch"] + tr["base_pitch"][i] + tr["pitch"][i],
+                                    info["yaw"] + tr["base_yaw"][i] + tr["yaw"][i],
+                                    info["roll"] + tr["base_roll"][i] + tr["roll"][i])
+            exp = exp_s + expression(tr["brow"][i], tr["gaze_x"][i], tr["gaze_y"][i])
+            x_d = sc_s * (1 + tr["breath"][i]) * (x_c_s @ R + exp) + t_s
+            x_d = x_d + (eyes_delta(eye_open * (1 - tr["blink"][i])) - delta_open)
             x_d = lp.stitching(x_s, x_d)
             out = lp.warp_decode(f_s, x_s, x_d)["out"]
             frames.append(paste_back(lp.parse_output(out)[0], crop["M_c2o"], img_rgb, mask_ori))
-    dt = time.time() - t0
-    print(f"{style}: rendered {N} frames in {dt:.1f}s ({N/dt:.1f} fps)")
-    path = os.path.join(args.out_dir, f"{style}.mp4")
     raw = path + ".raw.mp4"
     vw = cv2.VideoWriter(raw, cv2.VideoWriter_fourcc(*"mp4v"), args.fps, (W, H))
     for f in frames:
@@ -213,6 +250,31 @@ def render(style: str) -> str:
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", raw, "-c:v", "libx264", "-pix_fmt", "yuv420p",
                     "-crf", "16", path], check=True)
     os.remove(raw)
+    return path
+
+
+def render(style: str) -> str:
+    t0 = time.time()
+    if style == "still":
+        path = render_tracks(still_tracks(), os.path.join(args.out_dir, "still.mp4"))
+    elif style == "gestures":
+        gdir = os.path.join(args.out_dir, "gestures")
+        os.makedirs(gdir, exist_ok=True)
+        meta = {}
+        for name, (width, amps, extra) in GESTURE_CLIPS.items():
+            tr, peak = gesture_clip(width, amps, extra)
+            render_tracks(tr, os.path.join(gdir, f"{name}.mp4"))
+            meta[name] = {"file": f"gestures/{name}.mp4", "frames": len(tr["pitch"]), "peak": peak}
+        path = os.path.join(args.out_dir, "gestures.json")
+        with open(path, "w") as f:
+            # blink frames of the still base, so the runtime never starts/ends a clip mid-blink
+            json.dump({"fps": args.fps, "clips": meta, "still_blinks": [int(i) for i in np.nonzero(blink > 0)[0]]},
+                      f, indent=2)
+    else:
+        g = gestures(style)
+        tr = {**g, "base_pitch": pitch, "base_yaw": yaw, "base_roll": roll, "breath": breath, "blink": blink}
+        path = render_tracks(tr, os.path.join(args.out_dir, f"{style}.mp4"))
+    print(f"{style}: rendered in {time.time() - t0:.1f}s")
     return path
 
 

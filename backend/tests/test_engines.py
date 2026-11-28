@@ -126,3 +126,18 @@ def test_avatar_engine_env_override(monkeypatch):
     monkeypatch.setenv("GREYMIRROR_AVATAR", "bogus")
     with _pytest.raises(ValueError, match="not defined"):
         load_config(DEFAULT_CONFIG)
+
+
+def test_musetalk_prepare_request_includes_gesture_clips():
+    from pathlib import Path
+
+    from app.engines.avatar_musetalk import MuseTalkAvatar
+    from app.engines.base import AvatarAssets
+
+    cfg = load_config(DEFAULT_CONFIG).avatar
+    engine = MuseTalkAvatar(cfg)
+    assets = AvatarAssets(idle_video=Path("idle.mp4"), talk_video=Path("still.mp4"),
+                          gesture_clips=[{"name": "nod", "path": Path("g/nod.mp4"), "peak": 8}])
+    req = engine.prepare_request("maya", assets, Path("c"))
+    assert req == {"video": "still.mp4", "cache_dir": "c", "clips": [{"name": "nod", "path": "g/nod.mp4", "peak": 8}]}
+    assert "clips" not in engine.prepare_request("maya", AvatarAssets(idle_video=Path("idle.mp4")), Path("c"))

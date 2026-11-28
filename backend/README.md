@@ -68,10 +68,22 @@ cd vendor/ampixa && uv venv --python 3.11 .venv && uv pip install --python .venv
 Known Ampixa limitation: it animates from the still portrait with its own head motion, so the
 crossfade back to the idle loop can briefly show a double image when the poses differ.
 
-Avatar assets (`data/avatars/<id>/`) are a portrait plus two loops of equal length made with
-`experiments/avatar_source/make_loops.py`: `idle.mp4` (listening: sway, blinks, small nods)
-and `speaking.mp4` (adds talking gestures: nods, eyebrow raises, glances). Set
-`"talk_video": "speaking.mp4"` in `avatar.json`; MuseTalk renders the lips over that loop.
+Avatar assets (`data/avatars/<id>/`) are made with `experiments/avatar_source/make_loops.py`
+from one portrait:
+
+| File | `avatar.json` key | Purpose |
+|---|---|---|
+| `portrait.png` | `portrait` | tiles, previews; Ampixa animates it |
+| `idle.mp4` | `idle_video` | shown while listening: sway, blinks, small nods |
+| `still.mp4` | `talk_video` | MuseTalk's talking base: neutral pose, blinks only |
+| `gestures.json` + `gestures/*.mp4` | `gestures` | speech-timed gesture library (below) |
+
+**Speech-timed gestures (MuseTalk).** The gesture clips (small nod, nod, double nod, eyebrow raise,
+raise + nod, tilts, glances) all start and end at the still pose. For each sentence the backend
+finds stressed syllables in the TTS audio (loudness peaks, `app/meeting/gestures.py`), picks
+clips and places them so each clip's peak lands on a stress; MuseTalk renders the lips over the
+still base with those clips spliced in. Without a `gestures` entry the lips are rendered over
+`talk_video` as a plain loop (e.g. the older `speaking.mp4` with fixed gestures).
 
 Avatars must be **prepared** once: the worker analyses the idle video (~90 s for 250 frames)
 and caches the result in `data/avatars/<id>/.musetalk/`. The backend does this in the background

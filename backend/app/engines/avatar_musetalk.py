@@ -29,4 +29,7 @@ class MuseTalkAvatar(WorkerAvatar):
 
     def prepare_request(self, avatar_id: str, assets: AvatarAssets, cache_dir: Path) -> dict:
         # Lips are rendered over the talking loop (falls back to the idle loop).
-        return {"video": str(assets.talk_video or assets.idle_video), "cache_dir": str(cache_dir)}
+        req = {"video": str(assets.talk_video or assets.idle_video), "cache_dir": str(cache_dir)}
+        if assets.gesture_clips:  # speech-timed gestures: clips start and end at the talking loop's pose
+            req["clips"] = [{"name": c["name"], "path": str(c["path"]), "peak": c["peak"]} for c in assets.gesture_clips]
+        return req
