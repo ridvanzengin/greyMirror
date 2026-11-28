@@ -10,3 +10,4 @@ vendor/
 experiments/**/*.wav
 backend/smoke_reply.wav
 data/
+frontend/dist/

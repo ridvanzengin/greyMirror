@@ -12,7 +12,8 @@ client -> server
 server -> client
   {"type": "meeting_started", "meeting_id", "clock": {"epoch_ms"},
    "participants": [{id, name, voice_id, avatar: Avatar | null}]}
-      Avatar = {id, ready, frames, fps, width, height, idle_url, portrait_url}
+      Avatar = {id, ready, frames, fps, talk_fps, width, height, idle_url, portrait_url}
+      (fps = idle-loop frame rate, talk_fps = rate of the talking frames)
       While idle, show the idle video at frame floor((now_ms - epoch_ms) / 1000 * fps) % frames,
       where now_ms is wall-clock time (Date.now()).
   {"type": "avatar_ready", "participant_id", "avatar": Avatar}   avatar finished preparing
@@ -103,7 +104,8 @@ class MeetingSession:
         out = {"id": avatar_id, "ready": info is not None,
                "idle_url": f"/api/avatars/{avatar_id}/idle", "portrait_url": f"/api/avatars/{avatar_id}/portrait"}
         if info:
-            out.update(frames=info.frames, fps=info.fps, width=info.width, height=info.height)
+            out.update(frames=info.frames, fps=info.fps, width=info.width, height=info.height,
+                       talk_fps=self.cfg.avatar.fps if self.cfg else info.fps)
         return out
 
     def _avatar_for(self, p: Participant) -> tuple[str, AvatarInfo | None] | None:
