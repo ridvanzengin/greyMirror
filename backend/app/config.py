@@ -58,6 +58,14 @@ class NoAvatarConfig(BaseModel):
     provider: Literal["none"] = "none"
 
 
+class LipTransferConfig(BaseModel):
+    """Put the avatar's real lip texture back over MuseTalk's mouth (backend/workers/_lip_transfer.py)."""
+    enabled: bool = False
+    landmarker: str = "models/mediapipe/face_landmarker.task"  # MediaPipe Face Landmarker (Apache-2.0)
+    thickness: float = Field(0.7, ge=0, le=1, description="0 = MuseTalk's lip thickness, 1 = the idle video's")
+    point_smoothing: float = Field(0.5, ge=0, le=0.8, description="EMA on the tracked lip points (less jitter)")
+
+
 class MuseTalkConfig(BaseModel):
     provider: Literal["musetalk"] = "musetalk"
     python: str                      # MuseTalk's own environment (pins old diffusers/transformers)
@@ -72,6 +80,7 @@ class MuseTalkConfig(BaseModel):
     tail_ms: int = Field(300, ge=0, le=2000, description="Silence rendered after each sentence so the "
                          "mouth closes naturally instead of snapping shut")
     startup_timeout_s: float = 120
+    lip_transfer: LipTransferConfig = Field(default_factory=lambda: LipTransferConfig())
 
 
 class ConversationConfig(BaseModel):

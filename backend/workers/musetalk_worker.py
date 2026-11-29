@@ -19,6 +19,9 @@ responses
   {"op": "done", "id", "frames", "cancelled", "seconds"}
   {"op": "error", "id"?, "avatar_id"?, "message"}
 
+Lips: with --lip-landmarker, the avatar's real lip texture is put back over MuseTalk's mouth
+shape after blending (_lip_transfer.py), so lip colour and thickness match the idle video.
+
 Speed: the UNet runs through Core ML on the Neural Engine, in a child process because
 `MLModel.predict` holds the Python GIL for its whole duration. The decoder is TAESD on the GPU;
 decoding, blending and JPEG encoding overlap with the next UNet batch.
@@ -41,6 +44,7 @@ import numpy as np
 import torch
 
 from _protocol import Channel  # same directory; workers run as scripts
+from _lip_transfer import LipTransfer
 from _smoothing import smooth_boxes, smooth_masks
 
 log = logging.getLogger("musetalk_worker")
@@ -91,6 +95,7 @@ class PreparedAvatar:
         self.frames_jpg, self.coords, self.latents = frames_jpg, coords, latents
         self.masks, self.mask_boxes, self.fps, self.size = masks, mask_boxes, fps, size
         self.base_len = base_len
+        self.lips: list = []  # lip contours of each bank frame, for the lip transfer (or empty)
         self.clips = clips  # name -> (offset in bank, frames, peak frame)
 
     def __len__(self):
@@ -120,6 +125,10 @@ class Worker:
         self.feat = AutoFeatureExtractor.from_pretrained("models/whisper")
         self.whisper = WhisperModel.from_pretrained("models/whisper").to(self.dev, self.dtype).eval()
         self.pe = PositionalEncoding(d_model=384).to(self.dev, self.dtype)
+        self.lip_transfer = None
+        if self.args.lip_landmarker:
+            self.lip_transfer = LipTransfer(self.args.lip_landmarker, self.args.lip_thickness,
+                                            self.args.lip_smoothing)
         log.info("models loaded in %.1fs on %s", time.time() - t, self.dev)
 
     # ------------------------------------------------------------ prepare
@@ -151,6 +160,11 @@ class Worker:
         jpgs = [cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes() for f in frames]
         av = PreparedAvatar(jpgs, data["coords"], data["latents"].float().numpy(),
                             data["masks"], data["mask_boxes"], fps, (w, h), base_len, layout)
+        if self.lip_transfer is not None:
+            t = time.time()
+            av.lips = [self.lip_transfer.lips(f) for f in frames]
+            log.info("lip contours of %d bank frames in %.1fs (%d without a face)", len(frames),
+                     time.time() - t, sum(x is None for x in av.lips))
         self.avatars[avatar_id] = av
         self._warm_up(avatar_id)
         return av
@@ -277,10 +291,12 @@ class Worker:
             batches.append((i0, k, {"latents": av.latents[[idle[r] for r in rows]],
                                     "audio": np.ascontiguousarray(audio_in[rows])}))
         out_q: queue.Queue = queue.Queue(maxsize=4)
-        prof = {"unet_wait": 0.0, "decode": 0.0, "blend_jpeg": 0.0}
+        prof = {"unet_wait": 0.0, "decode": 0.0, "blend_jpeg": 0.0, "lips": 0.0}
 
         smoothing = float(req.get("latent_smoothing", self.args.latent_smoothing))
         prev = [None]
+        lip = self.lip_transfer if av.lips else None
+        prev_lips = [None]
 
         def finish():  # TAESD decode + blend + JPEG, overlapping with the next UNet batches
             while (item := out_q.get()) is not None:
@@ -305,7 +321,12 @@ class Worker:
                     x1, y1, x2, y2 = av.coords[j]
                     frame = cv2.imdecode(np.frombuffer(av.frames_jpg[j], np.uint8), cv2.IMREAD_COLOR)
                     face = cv2.resize(np.ascontiguousarray(face), (x2 - x1, y2 - y1))
+                    base = frame
                     frame = get_image_blending(frame, face, [x1, y1, x2, y2], av.masks[j], av.mask_boxes[j])
+                    if lip is not None:
+                        tl = time.perf_counter()
+                        frame, prev_lips[0] = lip.apply(base, av.lips[j], frame, prev_lips[0])
+                        prof["lips"] += time.perf_counter() - tl
                     jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.args.jpeg_quality])[1]
                     emit({"op": "frame", "id": rid, "i": i, "idle_index": j}, jpg.tobytes())
                 prof["blend_jpeg"] += time.perf_counter() - tt
@@ -393,6 +414,10 @@ def main():
     p.add_argument("--jpeg-quality", type=int, default=85)
     p.add_argument("--latent-smoothing", type=float, default=0.0,
                    help="0-0.6: blend each frame's latent with the previous one (less flicker, softer motion)")
+    p.add_argument("--lip-landmarker", default="",
+                   help="MediaPipe face_landmarker.task: enables the real-lip texture transfer")
+    p.add_argument("--lip-thickness", type=float, default=0.7)
+    p.add_argument("--lip-smoothing", type=float, default=0.5)
     p.add_argument("--extra-margin", type=int, default=10)
     args = p.parse_args()
     args.unet_coreml = str(Path(args.unet_coreml).resolve())

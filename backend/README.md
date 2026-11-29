@@ -45,6 +45,10 @@ curl -L https://download.pytorch.org/models/resnet18-5c106cde.pth -o models/face
 .venv/bin/python -c "import torch; p='models/face-parse-bisent/resnet18-5c106cde.pth'; torch.save(torch.load(p, weights_only=False), p)"
 # convert the UNet to Core ML (runs on the Neural Engine; ~1 min)
 .venv/bin/python ../../experiments/avatar_musetalk/coreml_unet.py 4
+# lip transfer (real lip texture over MuseTalk's mouth): MediaPipe + its face landmarker model
+uv pip install --python .venv/bin/python mediapipe==1.2.3
+mkdir -p ../../models/mediapipe && curl -L -o ../../models/mediapipe/face_landmarker.task \
+    https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 ```
 
 ### Avatar engines
@@ -95,6 +99,14 @@ preparation (detector noise made the mouth patch shake; mean box jump 0.62 → 0
 `latent_smoothing` (default 0.25) blends each frame with the previous one before decoding to
 reduce teeth flicker. MuseTalk generates the face at 256 px, which limits teeth detail; a better
 decoder does not help (measured identical sharpness with the full SD-VAE).
+
+**Lip transfer.** MuseTalk's lips come out thinner, paler and blurrier than the avatar's own
+(upper lip −27 %, lightness L 90 vs 79 in the idle video). With `lip_transfer.enabled`, the worker
+tracks the lip contour on each rendered frame (MediaPipe Face Landmarker) and warps the base frame's
+real lips onto it, keeping MuseTalk's teeth and timing (`workers/_lip_transfer.py`). Measured: lip
+colour back to the idle value, upper lip 0.038 → 0.046 (idle 0.052), ~12 ms per frame in the
+blend thread, rendering still ~24 fps. If the landmarker file is missing the worker runs without it.
+Comparison tools: `experiments/lipsync_eval/`.
 
 Rendering speed on an M3 Pro: ~24 fps while the LLM and TTS are also running, so talking frames
 are rendered at 20 fps (`avatar.fps`) to keep headroom. Each reply waits `avatar.lead_ms` (600 ms)
