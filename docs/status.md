@@ -8,7 +8,7 @@ before multi-character meetings).
 | Phase | Status |
 |---|---|
 | 0 – Repository and feasibility | ✅ Done (`docs/feasibility-report.md`, partly superseded by this file) |
-| 1 – Single character | ✅ Done: persona library/editor, Teams-style UI, local LLM, STT, TTS, talking avatar, transcripts |
+| 1 – Single character | ✅ Done: persona library/editor, Teams-style UI, local LLM, STT, TTS, talking avatar, transcripts; four bundled characters (Maya, Elena, Hana, Claire) |
 | 2 – Natural interaction | 🟡 In progress (below) |
 | 3 – Advanced personas | ⬜ Not started |
 | 4 – Multi-character meetings | ⬜ Not started; the architecture is ready (per-participant context, shared transcript, shared timeline, meeting object) |

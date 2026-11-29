@@ -25,14 +25,23 @@ log = logging.getLogger(__name__)
 SEED_DIR = BACKEND_DIR / "seed"
 
 
-def seed_personas(target: Path) -> None:
-    """Copy the bundled example personas into an empty persona folder (first run only)."""
+def seed_personas(target: Path, seed_dir: Path | None = None) -> None:
+    """Copy each bundled example persona into the persona folder once.
+
+    `.seeded` lists the personas already offered, so new bundled personas reach existing installs,
+    while one the user deleted or edited is never brought back or overwritten."""
+    seed_dir = seed_dir or SEED_DIR / "personas"
     target.mkdir(parents=True, exist_ok=True)
-    if any(target.glob("*.json")):
-        return
-    for f in (SEED_DIR / "personas").glob("*.json"):
-        shutil.copy(f, target / f.name)
-        log.info("seeded persona %s", f.stem)
+    marker = target / ".seeded"
+    seeded = set(marker.read_text(encoding="utf-8").split()) if marker.exists() else set()
+    for f in sorted(seed_dir.glob("*.json")):
+        if f.stem in seeded:
+            continue
+        if not (target / f.name).exists():
+            shutil.copy(f, target / f.name)
+            log.info("seeded persona %s", f.stem)
+        seeded.add(f.stem)
+    marker.write_text("\n".join(sorted(seeded)) + "\n", encoding="utf-8")
 
 
 @asynccontextmanager
