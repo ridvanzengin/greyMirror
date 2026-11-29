@@ -57,6 +57,11 @@ avatar_engines:
     latent_smoothing: 0.25           # 0-0.6: less teeth flicker between frames (0 = off)
     lead_ms: 700                     # head start for rendering before each sentence plays
     tail_ms: 300                     # silence rendered after each sentence: the mouth closes naturally
+    lip_transfer:                    # the avatar's real lips over MuseTalk's mouth shape (colour, gloss, thickness)
+      enabled: true
+      landmarker: models/mediapipe/face_landmarker.task
+      thickness: 0.7                 # 0 = MuseTalk's thin lips, 1 = the idle video's thickness
+      point_smoothing: 0.5           # less lip-edge jitter; higher lags behind the mouth
 
   ampixa:                            # EXPERIMENTAL whole face: lips, expression, head motion, gestures
     provider: ampixa

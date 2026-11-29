@@ -2,11 +2,14 @@
 avatar's talking loop; head motion and gestures come from that pre-rendered loop."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from ..config import MuseTalkConfig, resolve_path
 from .avatar_worker import WorkerAvatar
 from .base import AvatarAssets
+
+log = logging.getLogger(__name__)
 
 
 class MuseTalkAvatar(WorkerAvatar):
@@ -21,12 +24,21 @@ class MuseTalkAvatar(WorkerAvatar):
                 (resolve_path(self.cfg.musetalk_dir), "MuseTalk checkout")]
 
     def worker_command(self):
+        lips = self.cfg.lip_transfer
+        lip_args = []
+        if lips.enabled:
+            path = resolve_path(lips.landmarker)
+            if path.exists():
+                lip_args = ["--lip-landmarker", str(path), "--lip-thickness", str(lips.thickness),
+                            "--lip-smoothing", str(lips.point_smoothing)]
+            else:
+                log.warning("lip transfer disabled: %s not found", path)
         return [str(resolve_path(self.cfg.python)),
                 "--musetalk-dir", str(resolve_path(self.cfg.musetalk_dir)),
                 "--unet-coreml", str(resolve_path(self.cfg.unet_coreml)),
                 "--unet-compute-units", self.cfg.unet_compute_units,
                 "--jpeg-quality", str(self.cfg.jpeg_quality),
-                "--latent-smoothing", str(self.cfg.latent_smoothing)]
+                "--latent-smoothing", str(self.cfg.latent_smoothing), *lip_args]
 
     def prepare_request(self, avatar_id: str, assets: AvatarAssets, cache_dir: Path) -> dict:
         # Lips are rendered over the talking loop (falls back to the idle loop).

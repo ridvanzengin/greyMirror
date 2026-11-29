@@ -21,7 +21,7 @@ before multi-character meetings).
 | Blinking, subtle movement, listening loop | ✅ |
 | Speech-timed gestures (nods/brows/tilts on stressed words) | ✅ |
 | Seamless idle ↔ talking transition | ✅ (listen loop shares the talking pose and blinks) |
-| Lip sync | 🟡 timing good, **image quality limited by MuseTalk** (see below) |
+| Lip sync | 🟡 timing good; real-lip texture transfer fixes lip colour/thickness; skin around the mouth still smoothed |
 | Audio streaming | 🟡 sentence by sentence; TTS itself not streamed |
 | Response latency | ❌ ~2–2.8 s from end of user speech to first word (next big item) |
 | Emotional expression | ❌ |
@@ -33,7 +33,7 @@ before multi-character meetings).
 | LLM | Qwen3 4B Instruct (Ollama) | 3.5 GB; verbose → reply capped at 5 sentences. Gemma 4 follows personas better but uses 10 GB |
 | STT | whisper.cpp `small.en` + Silero VAD | 600 ms end-of-turn pause |
 | TTS | Kokoro-82M on CPU | first sentence ~0.3–1 s |
-| Avatar (default) | MuseTalk 1.5, Core ML UNet on the Neural Engine, TAESD decoder, 20 fps | lips over a LivePortrait still base + speech-timed gesture clips |
+| Avatar (default) | MuseTalk 1.5, Core ML UNet on the Neural Engine, TAESD decoder, 20 fps | lips over a LivePortrait still base + speech-timed gesture clips; the avatar's real lip texture warped back onto MuseTalk's mouth (MediaPipe landmarks) |
 | Avatar (experimental) | Ampixa/talkinghead (`make dev AVATAR=ampixa`) | whole face, but soft, cannot blink cleanly, pose/colour mismatch with idle |
 
 ## Lip sync: observations and criteria for the next model search
@@ -60,6 +60,15 @@ help (measured identical sharpness with the full SD-VAE).
 Tools for the comparison: `experiments/realtime_face/` (`skin_color.py`, `motion_stats.py`,
 `gesture_alignment.py`, `bench_ampixa.py`) and the engine switch in `backend/config/models.yaml`.
 
+### Model search result (2026-11-29)
+
+No released model beats MuseTalk under these criteria. LipForcing (2026) is a 14B diffusion model
+(~37 GB VRAM). LatentSync 1.6 is not real time (~18 GB). EfficientSync and RGOR target identity lips
+but have released no code. Ampixa/Ditto-style warping was tested before. Instead, the MuseTalk worker
+now warps the avatar's real lips onto MuseTalk's mouth shape (`backend/workers/_lip_transfer.py`):
+lip lightness 90 → 79 (idle 79), upper lip 0.038 → 0.046 (idle 0.052), still ~24 fps.
+Remaining: the skin around the mouth (smile lines) is smoothed while speaking.
+
 ## Open decisions / risks
 
 - MuseTalk weights were trained on HDTF (+ private data): fine for personal use, needs legal review for a product.
@@ -68,6 +77,6 @@ Tools for the comparison: `experiments/realtime_face/` (`skin_color.py`, `motion
 
 ## Next steps (agreed order)
 
-1. Lip-sync model search (fresh session), against the criteria above.
+1. ~~Lip-sync model search~~ done (lip transfer, above).
 2. Response latency: shorter end-of-turn detection, earlier LLM start, streaming TTS, voice before video.
 3. Emotional expression (mood-tagged sentences → expression variants).
