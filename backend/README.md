@@ -82,6 +82,26 @@ from one portrait:
 | `still.mp4` | `talk_video` | MuseTalk's talking base: neutral pose, blinks only |
 | `gestures.json` + `gestures/*.mp4` | `gestures` | speech-timed gesture library (below) |
 
+**Bundled characters.** The seed personas (`backend/seed/personas/`) are Maya, Elena, Hana and
+Claire. Each new bundled persona is copied into `data/personas/` once (`.seeded` remembers which,
+so deleted or edited personas are left alone). Their avatars are not in git (`data/` is ignored);
+build each one from its portrait (~12 min each), then add an `avatar.json` like Maya's:
+
+| Avatar | Portrait | Voice |
+|---|---|---|
+| maya | `experiments/avatar_source/out/portrait_42_seed_42.png` | af_heart |
+| elena | `.../portrait_11_seed_11.png` | af_bella |
+| hana | `.../portrait_23_seed_23.png` | af_nicole |
+| claire | `.../portrait_77_seed_77.png` | af_sarah |
+
+```sh
+cd vendor/LivePortrait
+.venv/bin/python ../../experiments/avatar_source/make_loops.py --styles still,listen,gestures \
+    --image ../../experiments/avatar_source/out/portrait_11_seed_11.png --out-dir ../../data/avatars/elena
+```
+
+A persona whose avatar is missing still works, voice only.
+
 **Speech-timed gestures (MuseTalk).** The gesture clips (small nod, nod, double nod, eyebrow raise,
 raise + nod, tilts, glances) all start and end at the still pose. For each sentence the backend
 finds stressed syllables in the TTS audio (loudness peaks, `app/meeting/gestures.py`), picks
