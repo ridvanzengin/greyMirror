@@ -141,3 +141,25 @@ def test_musetalk_prepare_request_includes_gesture_clips():
     req = engine.prepare_request("maya", assets, Path("c"))
     assert req == {"video": "still.mp4", "cache_dir": "c", "clips": [{"name": "nod", "path": "g/nod.mp4", "peak": 8}]}
     assert "clips" not in engine.prepare_request("maya", AvatarAssets(idle_video=Path("idle.mp4")), Path("c"))
+
+
+def test_kokoro_cache_check(tmp_path, monkeypatch):
+    from app.engines.tts_kokoro import cache_complete
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    snap = tmp_path / "models--hexgrad--Kokoro-82M" / "snapshots" / "abc"
+    (snap / "voices").mkdir(parents=True)
+    for f in ("config.json", "kokoro-v1_0.pth", "voices/af_heart.pt"):
+        (snap / f).write_bytes(b"x")
+    assert cache_complete("hexgrad/Kokoro-82M", ["af_heart"])
+    assert not cache_complete("hexgrad/Kokoro-82M", ["af_heart", "am_michael"])  # a voice is missing
+    assert not cache_complete("other/model", ["af_heart"])
+
+
+def test_memory_accounting():
+    import os
+
+    from app.engines.memory import process_tree_gb, system_summary
+    assert process_tree_gb(os.getpid()) > 0
+    assert process_tree_gb(None) is None and process_tree_gb(999_999_9) is None
+    m = system_summary()
+    assert 0 < m["system_available_gb"] <= m["system_total_gb"] and m["backend_gb"] > 0

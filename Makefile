@@ -1,4 +1,4 @@
-.PHONY: dev open check setup test test-backend test-frontend
+.PHONY: dev open check setup test test-backend test-frontend test-e2e
 
 # Pick the avatar engine: make dev AVATAR=ampixa  (names from backend/config/models.yaml)
 ifdef AVATAR
@@ -25,3 +25,6 @@ test-backend:
 
 test-frontend:
 	cd frontend && npx tsc -p tsconfig.json && npx vitest run
+
+test-e2e:       ## browser journey against the running app (start it with make dev first); E2E_MIC_WAV=file.wav adds the mic
+	cd frontend && npm run e2e

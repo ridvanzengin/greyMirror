@@ -326,7 +326,20 @@ The character should not appear frozen while listening.
 
 Prioritize natural conversational timing over adding new features.
 
-### Phase 3 — Multi-Character Meetings
+### Phase 3 — Advanced Personas
+
+Consider:
+
+- Long-term memory.
+- More detailed personality attributes.
+- Character relationships.
+- Multiple meeting formats.
+- Additional avatar customization.
+- Additional local models.
+
+These features should be driven by actual usage and testing.
+
+### Phase 4 — Multi-Character Meetings
 
 Add:
 
@@ -341,19 +354,6 @@ Add:
 Initially, generate speech and facial animation sequentially.
 
 Only introduce concurrent avatar generation if hardware testing demonstrates that it is practical.
-
-### Phase 4 — Advanced Personas
-
-Consider:
-
-- Long-term memory.
-- More detailed personality attributes.
-- Character relationships.
-- Multiple meeting formats.
-- Additional avatar customization.
-- Additional local models.
-
-These features should be driven by actual usage and testing.
 
 ## Engineering Guidelines
 

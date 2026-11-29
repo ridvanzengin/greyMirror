@@ -5,6 +5,7 @@ import { MeetingView } from "./meeting/MeetingView";
 import { useMeeting } from "./meeting/useMeeting";
 import { PersonaEditor } from "./personas/PersonaEditor";
 import { PersonaLibrary } from "./personas/PersonaLibrary";
+import { HistoryView } from "./history/HistoryView";
 import { CloseIcon } from "./ui/icons";
 
 type Editing = { persona: Persona | null } | null;
@@ -15,6 +16,7 @@ export function App() {
   const [editing, setEditing] = useState<Editing>(null);
   const [inMeeting, setInMeeting] = useState<Persona | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [tab, setTab] = useState<"personas" | "history">("personas");
   const meeting = useMeeting();
 
   const reload = useCallback(async () => {
@@ -51,10 +53,16 @@ export function App() {
           <nav className="brand">
             <span className="logo" aria-hidden />
             <span>greyMirror</span>
+            <div className="nav-tabs" role="tablist">
+              <button role="tab" aria-selected={tab === "personas"} className={tab === "personas" ? "active" : ""}
+                onClick={() => setTab("personas")}>Personas</button>
+              <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : ""}
+                onClick={() => setTab("history")}>History</button>
+            </div>
             <span className="spacer" />
             <EngineStatus />
           </nav>
-          <PersonaLibrary
+          {tab === "history" ? <HistoryView /> : <PersonaLibrary
             personas={personas}
             loading={loading}
             onStart={(p) => {
@@ -67,7 +75,7 @@ export function App() {
             onDelete={(p) => {
               if (confirm(`Delete ${p.name}? This cannot be undone.`)) void act(() => api.deletePersona(p.id));
             }}
-          />
+          />}
         </div>
       )}
 
@@ -108,15 +116,21 @@ function EngineStatus() {
     };
   }, []);
   if (!health) return <span className="engine-status muted"><span className="dot" /> Backend offline</span>;
+  const m = health.memory;
   const label: Record<string, string> = { llm: "LLM", stt: "Speech-to-text", tts: "Voice", avatar: "Avatar" };
   return (
     <ul className="engine-status" aria-label="Engine status">
       {health.engines.map((e) => (
-        <li key={e.name} title={e.detail}>
+        <li key={e.name} title={e.detail + (e.memory_gb != null ? ` · ${e.memory_gb.toFixed(1)} GB` : "")}>
           <span className={`dot ${e.ready ? "dot-live" : "dot-bad"}`} />
           {label[e.name.split(".")[0]] ?? e.name}
         </li>
       ))}
+      {m && (
+        <li title={`backend ${m.backend_gb.toFixed(1)} GB (includes voice and voice detection)`}>
+          {(m.system_total_gb - m.system_available_gb).toFixed(1)} / {m.system_total_gb.toFixed(0)} GB used
+        </li>
+      )}
     </ul>
   );
 }

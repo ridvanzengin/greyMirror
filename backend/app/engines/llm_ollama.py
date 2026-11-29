@@ -52,7 +52,7 @@ class OllamaLLM(LLMEngine):
         if not loaded:
             return EngineStatus(self.name, False, f"{self.cfg.model} not loaded")
         size_gb = loaded[0].get("size", 0) / 2**30
-        return EngineStatus(self.name, True, f"{self.cfg.model} ({size_gb:.1f} GB)")
+        return EngineStatus(self.name, True, f"{self.cfg.model} ({size_gb:.1f} GB)", memory_gb=round(size_gb, 2))
 
     async def stream_chat(self, messages: list[ChatMessage]) -> AsyncIterator[str]:
         body = {

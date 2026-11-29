@@ -25,6 +25,7 @@ class EngineStatus:
     name: str
     ready: bool
     detail: str = ""
+    memory_gb: float | None = None  # resident memory of the engine's own process(es), if separate
 
 
 @dataclass

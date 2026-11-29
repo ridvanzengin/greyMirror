@@ -221,3 +221,15 @@ label.check input { width: auto; }
   .ctrl span { display: none; }
   .ctrl { min-width: 48px; }
 }
+
+/* ---------------------------------------------------------------- lobby tabs + history */
+.nav-tabs { display: flex; gap: 4px; margin-left: 24px; }
+.nav-tabs button { border: none; background: none; color: var(--muted); padding: 6px 12px; border-radius: 8px; cursor: pointer; font-weight: 500; }
+.nav-tabs button.active { color: var(--text); background: var(--surface-2); }
+.history { max-width: 1100px; margin: 0 auto; padding: 32px 28px 64px; display: grid; grid-template-columns: 340px 1fr; gap: 20px; }
+.history h1 { font-size: 26px; margin-bottom: 16px; grid-column: 1 / -1; }
+.meeting-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; align-content: start; }
+.meeting-list button { width: 100%; text-align: left; display: grid; gap: 2px; padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); cursor: pointer; }
+.meeting-list button.selected { border-color: var(--accent); background: var(--accent-soft); }
+.meeting-list .when { font-size: 13px; color: var(--muted); }
+.history-transcript { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); min-height: 300px; max-height: 70vh; overflow-y: auto; }
